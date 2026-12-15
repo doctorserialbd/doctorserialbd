@@ -259,7 +259,13 @@ function App() {
 
     if (editingHospitalId !== null) {
       const oldHospital = hospitals.find((hospital) => hospital.id === editingHospitalId);
-      const updated = { ...oldHospital, name, whatsapp, adminEmail, adminPassword };
+      const updated = {
+        ...oldHospital,
+        name,
+        whatsapp,
+        adminEmail,
+        adminPassword: adminPassword || oldHospital.adminPassword || "",
+      };
       setHospitals((old) => old.map((hospital) => hospital.id === editingHospitalId ? updated : hospital));
       if (oldHospital) {
         setDoctors((old) => old.map((doctor) => ({
@@ -350,11 +356,6 @@ function App() {
               {loginError && <p className="admin-error">{loginError}</p>}
               <button type="submit" className="admin-primary-button">লগইন করুন</button>
               <button type="button" className="admin-back-button" onClick={() => setAdminPage(false)}>ওয়েবসাইটে ফিরে যান</button>
-              <div className="admin-demo-info">
-                <strong>মেইন অ্যাডমিন:</strong> admin@doctorsheba.com<br />
-                <strong>পাসওয়ার্ড:</strong> 123456
-                <p style={{ marginTop: 8 }}>হাসপাতাল অ্যাডমিনের ইমেইল ও পাসওয়ার্ড মেইন অ্যাডমিন তৈরি করবেন।</p>
-              </div>
             </form>
           </div>
         ) : userRole === "hospital" && activeHospital ? (
