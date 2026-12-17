@@ -1,11 +1,18 @@
-// Import the functions you need from the SDKs you need
-import { initializeApp } from "firebase/app";
-import { getAnalytics } from "firebase/analytics";
-// TODO: Add SDKs for Firebase products that you want to use
-// https://firebase.google.com/docs/web/setup#available-libraries
 
-// Your web app's Firebase configuration
-// For Firebase JS SDK v7.20.0 and later, measurementId is optional
+import { initializeApp } from "firebase/app";
+import {
+  getAuth,
+  connectAuthEmulator
+} from "firebase/auth";
+import {
+  getFirestore,
+  connectFirestoreEmulator
+} from "firebase/firestore";
+import {
+  getFunctions,
+  connectFunctionsEmulator
+} from "firebase/functions";
+
 const firebaseConfig = {
   apiKey: "AIzaSyCb7VaClk7ztcSWXnyYIFqJHEnyLEdUtdY",
   authDomain: "ain-uddin.firebaseapp.com",
@@ -16,6 +23,15 @@ const firebaseConfig = {
   measurementId: "G-X2C1NR4HXK"
 };
 
-// Initialize Firebase
-const app = initializeApp(firebaseConfig);
-const analytics = getAnalytics(app);
+export const app = initializeApp(firebaseConfig);
+
+export const auth = getAuth(app);
+export const db = getFirestore(app);
+export const functions = getFunctions(app, "asia-south1");
+
+// শুধু Development Mode-এ Local Emulator ব্যবহার হবে।
+if (import.meta.env.DEV) {
+  connectAuthEmulator(auth, "http://127.0.0.1:9099");
+  connectFirestoreEmulator(db, "127.0.0.1", 8080);
+  connectFunctionsEmulator(functions, "127.0.0.1", 5001);
+}
