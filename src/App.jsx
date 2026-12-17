@@ -27,27 +27,39 @@ function compressImage(file) {
       reject(new Error("সঠিক ছবির ফাইল নির্বাচন করুন।"));
       return;
     }
+
     const reader = new FileReader();
     reader.onerror = () => reject(new Error("ছবি পড়া যায়নি।"));
+
     reader.onload = () => {
       const image = new Image();
       image.onerror = () => reject(new Error("ছবিটি খোলা যায়নি।"));
+
       image.onload = () => {
-        const maxSize = 500;
-        const scale = Math.min(1, maxSize / Math.max(image.width, image.height));
+        const maxSize = 800;
+        const scale = Math.min(
+          1,
+          maxSize / Math.max(image.width, image.height)
+        );
+
         const canvas = document.createElement("canvas");
         canvas.width = Math.max(1, Math.round(image.width * scale));
         canvas.height = Math.max(1, Math.round(image.height * scale));
+
         const context = canvas.getContext("2d");
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
-        resolve(canvas.toDataURL("image/jpeg", 0.75));
+
+        resolve(canvas.toDataURL("image/jpeg", 0.8));
       };
+
       image.src = reader.result;
     };
+
     reader.readAsDataURL(file);
   });
 }
 
+// ডাক্তারের সম্পূর্ণ ছবি দেখানোর কম্পোনেন্ট
 function DoctorPhoto({ doctor, className = "doctor-image" }) {
   return (
     <div className={className}>
@@ -55,9 +67,11 @@ function DoctorPhoto({ doctor, className = "doctor-image" }) {
         <img
           src={doctor.photo}
           alt={doctor.name}
-          style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "inherit" }}
+          className="doctor-photo-full"
         />
-      ) : "👨‍⚕️"}
+      ) : (
+        "👨‍⚕️"
+      )}
     </div>
   );
 }
@@ -103,8 +117,10 @@ export default function App() {
         setLoggedIn(false);
         return;
       }
+
       try {
         const tokenResult = await user.getIdTokenResult();
+
         if (tokenResult.claims.role === "mainAdmin") {
           setLoggedIn(true);
         } else {
@@ -116,10 +132,11 @@ export default function App() {
         setLoggedIn(false);
       }
     });
+
     return () => unsubscribe();
   }, []);
 
-  // সতর্কতা: আপাতত তথ্য এই ব্রাউজারের Local Storage-এ থাকে, Firestore-এ নয়।
+  // তথ্য আপাতত এই ব্রাউজারের Local Storage-এ থাকে
   useEffect(() => {
     try {
       localStorage.setItem("doctorsheba_doctors", JSON.stringify(doctors));
@@ -139,16 +156,19 @@ export default function App() {
   const filteredDoctors = doctors.filter((doctor) => {
     const d = search.toLowerCase().trim();
     const h = hospitalSearch.toLowerCase().trim();
+
     const doctorMatch =
       (doctor.name || "").toLowerCase().includes(d) ||
       (doctor.englishName || "").toLowerCase().includes(d) ||
       (doctor.specialty || "").toLowerCase().includes(d) ||
       (doctor.degree || "").toLowerCase().includes(d);
+
     const hospitalMatch = (doctor.hospitals || []).some(
       (item) =>
         (item.name || "").toLowerCase().includes(h) ||
         (item.englishName || "").toLowerCase().includes(h)
     );
+
     return doctorMatch && hospitalMatch;
   });
 
@@ -173,19 +193,24 @@ export default function App() {
 
   function sendWhatsApp(event) {
     event.preventDefault();
+
     if (!patientName.trim() || !phone.trim() || !date) {
       alert("রোগীর নাম, মোবাইল ও তারিখ পূরণ করুন।");
       return;
     }
+
     if (!currentHospital || !selectedTime) {
       alert("হাসপাতাল ও সময় নির্বাচন করুন।");
       return;
     }
+
     const number = (currentHospital.whatsapp || "").replace(/\D/g, "");
+
     if (!/^8801[3-9]\d{8}$/.test(number)) {
       alert("এই হাসপাতালের সঠিক WhatsApp নম্বর এখনো যোগ করা হয়নি।");
       return;
     }
+
     const bookingMessage = `নতুন সিরিয়াল অনুরোধ - DoctorSheba
 
 রোগীর নাম: ${patientName}
@@ -197,24 +222,31 @@ export default function App() {
 সিরিয়াল ফি: ৳${currentHospital.fee}
 
 এটি একটি সিরিয়াল অনুরোধ, এখনো নিশ্চিত নয়।`;
+
     window.open(
       `https://wa.me/${number}?text=${encodeURIComponent(bookingMessage)}`,
       "_blank",
       "noopener,noreferrer"
     );
-    setMessage("WhatsApp খুলেছে। মেসেজটি দেখে Send চাপুন। হাসপাতাল গ্রহণ না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।");
+
+    setMessage(
+      "WhatsApp খুলেছে। মেসেজটি দেখে Send চাপুন। হাসপাতাল গ্রহণ না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।"
+    );
   }
 
   async function handleLogin(event) {
     event.preventDefault();
     setLoginError("");
+
     try {
       const credential = await signInWithEmailAndPassword(
         auth,
         email.trim().toLowerCase(),
         password
       );
+
       const tokenResult = await credential.user.getIdTokenResult(true);
+
       if (tokenResult.claims.role === "mainAdmin") {
         setLoggedIn(true);
         setActiveMenu("dashboard");
@@ -249,45 +281,73 @@ export default function App() {
     setHospitalForm((prev) => ({ ...prev, [name]: value }));
   }
 
-  // Spark প্ল্যানে Cloud Function ছাড়াই হাসপাতালের তথ্য স্থানীয়ভাবে যোগ হয়।
+  // হাসপাতালের তথ্য স্থানীয়ভাবে যোগ হয়
   function saveHospital(event) {
     event.preventDefault();
+
     const name = hospitalForm.name.trim();
+
     if (!name) return alert("হাসপাতালের নাম লিখুন।");
+
     const duplicate = hospitals.some(
-      (item) => item.name.toLowerCase() === name.toLowerCase() && item.id !== editingHospitalId
+      (item) =>
+        item.name.toLowerCase() === name.toLowerCase() &&
+        item.id !== editingHospitalId
     );
+
     if (duplicate) return alert("এই হাসপাতাল আগে থেকেই রয়েছে।");
 
     if (editingHospitalId !== null) {
-      const oldHospital = hospitals.find((item) => item.id === editingHospitalId);
+      const oldHospital = hospitals.find(
+        (item) => item.id === editingHospitalId
+      );
+
       const updated = {
         id: editingHospitalId,
         name,
         englishName: hospitalForm.englishName || "",
         whatsapp: hospitalForm.whatsapp || "",
       };
-      setHospitals((prev) => prev.map((item) => item.id === editingHospitalId ? updated : item));
+
+      setHospitals((prev) =>
+        prev.map((item) =>
+          item.id === editingHospitalId ? updated : item
+        )
+      );
+
       if (oldHospital) {
-        setDoctors((prev) => prev.map((doctor) => ({
-          ...doctor,
-          hospitals: (doctor.hospitals || []).map((schedule) =>
-            schedule.name === oldHospital.name
-              ? { ...schedule, name, englishName: updated.englishName, whatsapp: updated.whatsapp }
-              : schedule
-          ),
-        })));
+        setDoctors((prev) =>
+          prev.map((doctor) => ({
+            ...doctor,
+            hospitals: (doctor.hospitals || []).map((schedule) =>
+              schedule.name === oldHospital.name
+                ? {
+                    ...schedule,
+                    name,
+                    englishName: updated.englishName,
+                    whatsapp: updated.whatsapp,
+                  }
+                : schedule
+            ),
+          }))
+        );
       }
+
       setAdminMessage("হাসপাতালের তথ্য আপডেট হয়েছে।");
     } else {
-      setHospitals((prev) => [...prev, {
-        id: Date.now(),
-        name,
-        englishName: hospitalForm.englishName || "",
-        whatsapp: hospitalForm.whatsapp || "",
-      }]);
+      setHospitals((prev) => [
+        ...prev,
+        {
+          id: Date.now(),
+          name,
+          englishName: hospitalForm.englishName || "",
+          whatsapp: hospitalForm.whatsapp || "",
+        },
+      ]);
+
       setAdminMessage("হাসপাতাল যোগ হয়েছে।");
     }
+
     setHospitalForm(emptyHospital);
     setEditingHospitalId(null);
     setActiveMenu("hospitalList");
@@ -299,6 +359,7 @@ export default function App() {
       englishName: hospital.englishName || "",
       whatsapp: hospital.whatsapp || "",
     });
+
     setEditingHospitalId(hospital.id);
     setActiveMenu("hospitalAdd");
     setAdminMessage("");
@@ -306,12 +367,25 @@ export default function App() {
 
   function deleteHospital(id) {
     const hospital = hospitals.find((item) => item.id === id);
-    if (!hospital || !window.confirm(`"${hospital.name}" মুছে ফেলতে চান?`)) return;
+
+    if (
+      !hospital ||
+      !window.confirm(`"${hospital.name}" মুছে ফেলতে চান?`)
+    ) {
+      return;
+    }
+
     setHospitals((prev) => prev.filter((item) => item.id !== id));
-    setDoctors((prev) => prev.map((doctor) => ({
-      ...doctor,
-      hospitals: (doctor.hospitals || []).filter((item) => item.name !== hospital.name),
-    })));
+
+    setDoctors((prev) =>
+      prev.map((doctor) => ({
+        ...doctor,
+        hospitals: (doctor.hospitals || []).filter(
+          (item) => item.name !== hospital.name
+        ),
+      }))
+    );
+
     setAdminMessage("হাসপাতাল মুছে ফেলা হয়েছে।");
   }
 
@@ -321,20 +395,39 @@ export default function App() {
   }
 
   function addSchedule() {
-    if (!scheduleHospitalName) return alert("হাসপাতাল নির্বাচন করুন।");
-    if (doctorSchedules.some((item) => item.name === scheduleHospitalName)) {
+    if (!scheduleHospitalName) {
+      return alert("হাসপাতাল নির্বাচন করুন।");
+    }
+
+    if (
+      doctorSchedules.some(
+        (item) => item.name === scheduleHospitalName
+      )
+    ) {
       return alert("এই হাসপাতালটি ইতিমধ্যে যুক্ত করা হয়েছে।");
     }
-    const hospital = hospitals.find((item) => item.name === scheduleHospitalName);
+
+    const hospital = hospitals.find(
+      (item) => item.name === scheduleHospitalName
+    );
+
     if (!hospital) return;
-    setDoctorSchedules((prev) => [...prev, {
-      name: hospital.name,
-      englishName: hospital.englishName || "",
-      whatsapp: hospital.whatsapp || "",
-      fee: Number(scheduleFee) || 0,
-      days: scheduleDays,
-      times: scheduleTimes.split(",").map((item) => item.trim()).filter(Boolean),
-    }]);
+
+    setDoctorSchedules((prev) => [
+      ...prev,
+      {
+        name: hospital.name,
+        englishName: hospital.englishName || "",
+        whatsapp: hospital.whatsapp || "",
+        fee: Number(scheduleFee) || 0,
+        days: scheduleDays,
+        times: scheduleTimes
+          .split(",")
+          .map((item) => item.trim())
+          .filter(Boolean),
+      },
+    ]);
+
     setScheduleHospitalName("");
     setScheduleFee("");
     setScheduleDays("");
@@ -355,6 +448,7 @@ export default function App() {
   async function handleDoctorPhoto(event) {
     const file = event.target.files?.[0];
     if (!file) return;
+
     try {
       setDoctorPhoto(await compressImage(file));
     } catch (error) {
@@ -364,22 +458,39 @@ export default function App() {
 
   function saveDoctor(event) {
     event.preventDefault();
-    if (!doctorForm.name.trim()) return alert("ডাক্তারের নাম লিখুন।");
-    if (!doctorForm.specialty.trim()) return alert("ডাক্তারের বিশেষজ্ঞতা লিখুন।");
-    if (doctorSchedules.length === 0) return alert("কমপক্ষে একটি হাসপাতাল যুক্ত করুন।");
+
+    if (!doctorForm.name.trim()) {
+      return alert("ডাক্তারের নাম লিখুন।");
+    }
+
+    if (!doctorForm.specialty.trim()) {
+      return alert("ডাক্তারের বিশেষজ্ঞতা লিখুন।");
+    }
+
+    if (doctorSchedules.length === 0) {
+      return alert("কমপক্ষে একটি হাসপাতাল যুক্ত করুন।");
+    }
+
     const doctorData = {
       ...doctorForm,
       id: editingId ?? Date.now(),
       photo: doctorPhoto,
       hospitals: doctorSchedules,
     };
+
     if (editingId !== null) {
-      setDoctors((prev) => prev.map((item) => item.id === editingId ? doctorData : item));
+      setDoctors((prev) =>
+        prev.map((item) =>
+          item.id === editingId ? doctorData : item
+        )
+      );
+
       setAdminMessage("ডাক্তারের তথ্য আপডেট হয়েছে।");
     } else {
       setDoctors((prev) => [...prev, doctorData]);
       setAdminMessage("নতুন ডাক্তার যোগ হয়েছে।");
     }
+
     resetDoctorForm();
     setActiveMenu("doctorList");
   }
@@ -391,11 +502,16 @@ export default function App() {
       degree: doctor.degree || "",
       specialty: doctor.specialty || "",
     });
+
     setDoctorPhoto(doctor.photo || "");
-    setDoctorSchedules((doctor.hospitals || []).map((item) => ({
-      ...item,
-      times: Array.isArray(item.times) ? item.times : [],
-    })));
+
+    setDoctorSchedules(
+      (doctor.hospitals || []).map((item) => ({
+        ...item,
+        times: Array.isArray(item.times) ? item.times : [],
+      }))
+    );
+
     setEditingId(doctor.id);
     setActiveMenu("doctorAdd");
     setAdminMessage("");
@@ -403,6 +519,7 @@ export default function App() {
 
   function deleteDoctor(id) {
     if (!window.confirm("এই ডাক্তারকে মুছে ফেলতে চান?")) return;
+
     setDoctors((prev) => prev.filter((item) => item.id !== id));
     setAdminMessage("ডাক্তারের তথ্য মুছে ফেলা হয়েছে।");
   }
@@ -410,7 +527,9 @@ export default function App() {
   function changeMenu(menu) {
     setActiveMenu(menu);
     setAdminMessage("");
+
     if (menu === "doctorAdd") resetDoctorForm();
+
     if (menu === "hospitalAdd") {
       setHospitalForm(emptyHospital);
       setEditingHospitalId(null);
@@ -418,7 +537,8 @@ export default function App() {
   }
 
   const totalSchedules = doctors.reduce(
-    (total, doctor) => total + (doctor.hospitals || []).length,
+    (total, doctor) =>
+      total + (doctor.hospitals || []).length,
     0
   );
 
@@ -429,42 +549,97 @@ export default function App() {
           <header className="navbar">
             <div className="top-line">
               <h2>🩺 ডাক্তারসেবা</h2>
-              <div className="header-features"><span>অভিজ্ঞ ডাক্তার</span><span>সহজ সিরিয়াল</span></div>
-              <button className="admin-open-button" onClick={() => { setAdminPage(true); setAdminMessage(""); }}>Admin</button>
+
+              <div className="header-features">
+                <span>অভিজ্ঞ ডাক্তার</span>
+                <span>সহজ সিরিয়াল</span>
+              </div>
+
+              <button
+                className="admin-open-button"
+                onClick={() => {
+                  setAdminPage(true);
+                  setAdminMessage("");
+                }}
+              >
+                Admin
+              </button>
             </div>
+
             <div className="header-search">
               <h2>সহজে ডাক্তার খুঁজুন</h2>
+
               <div className="search-box">
-                <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="ডাক্তারের নাম বা বিশেষজ্ঞতা" />
-                <input value={hospitalSearch} onChange={(e) => setHospitalSearch(e.target.value)} placeholder="হাসপাতালের নাম" />
-                <button type="button" onClick={() => { setSearch(""); setHospitalSearch(""); }}>সব দেখুন</button>
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="ডাক্তারের নাম বা বিশেষজ্ঞতা"
+                />
+
+                <input
+                  value={hospitalSearch}
+                  onChange={(e) => setHospitalSearch(e.target.value)}
+                  placeholder="হাসপাতালের নাম"
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearch("");
+                    setHospitalSearch("");
+                  }}
+                >
+                  সব দেখুন
+                </button>
               </div>
             </div>
           </header>
 
           <main className="container">
             <h2>👨‍⚕️ সব ডাক্তারগণ</h2>
+
             {filteredDoctors.length === 0 ? (
-              <p className="no-doctor">এখনো কোনো ডাক্তার যোগ করা হয়নি।</p>
+              <p className="no-doctor">
+                এখনো কোনো ডাক্তার যোগ করা হয়নি।
+              </p>
             ) : (
               <div className="doctor-list">
                 {filteredDoctors.map((doctor) => (
                   <div className="doctor-card" key={doctor.id}>
                     <DoctorPhoto doctor={doctor} />
+
                     <div>
                       <h3>{doctor.name}</h3>
-                      {doctor.englishName && <p>{doctor.englishName}</p>}
-                      <p>{doctor.degree}</p><p>{doctor.specialty}</p>
+
+                      {doctor.englishName && (
+                        <p>{doctor.englishName}</p>
+                      )}
+
+                      <p>{doctor.degree}</p>
+                      <p>{doctor.specialty}</p>
+
                       <div className="schedule-info">
-                        {(doctor.hospitals || []).map((hospital, index) => (
-                          <p key={index}>
-                            <strong>{hospital.name}</strong><br />
-                            ফি: ৳{hospital.fee}<br />দিন: {hospital.days}<br />
-                            সময়: {(hospital.times || []).join(", ")}
-                          </p>
-                        ))}
+                        {(doctor.hospitals || []).map(
+                          (hospital, index) => (
+                            <p key={index}>
+                              <strong>{hospital.name}</strong>
+                              <br />
+                              ফি: ৳{hospital.fee}
+                              <br />
+                              দিন: {hospital.days}
+                              <br />
+                              সময়: {(hospital.times || []).join(", ")}
+                            </p>
+                          )
+                        )}
                       </div>
-                      <button className="booking-button" onClick={() => openBooking(doctor)}>সিরিয়াল নিন</button>
+
+                      <button
+                        className="booking-button"
+                        onClick={() => openBooking(doctor)}
+                      >
+                        সিরিয়াল নিন
+                      </button>
                     </div>
                   </div>
                 ))}
@@ -475,35 +650,107 @@ export default function App() {
           {bookingDoctor && (
             <div className="modal-overlay">
               <div className="booking-modal">
-                <button className="close-button" onClick={closeBooking}>✕</button>
+                <button
+                  className="close-button"
+                  onClick={closeBooking}
+                >
+                  ✕
+                </button>
+
                 <h2>সিরিয়াল অনুরোধ</h2>
-                <div className="selected-doctor"><h3>{bookingDoctor.name}</h3><p>{bookingDoctor.specialty}</p></div>
+
+                <div className="selected-doctor">
+                  <h3>{bookingDoctor.name}</h3>
+                  <p>{bookingDoctor.specialty}</p>
+                </div>
+
                 <form onSubmit={sendWhatsApp}>
                   <label>রোগীর নাম</label>
-                  <input required value={patientName} onChange={(e) => setPatientName(e.target.value)} placeholder="আপনার নাম" />
+                  <input
+                    required
+                    value={patientName}
+                    onChange={(e) => setPatientName(e.target.value)}
+                    placeholder="আপনার নাম"
+                  />
+
                   <label>মোবাইল নম্বর</label>
-                  <input required type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="01XXXXXXXXX" />
+                  <input
+                    required
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="01XXXXXXXXX"
+                  />
+
                   <label>হাসপাতাল</label>
-                  <select value={selectedHospital} onChange={(e) => { setSelectedHospital(e.target.value); setSelectedTime(""); }}>
-                    {(bookingDoctor.hospitals || []).map((item, index) => <option key={index} value={item.name}>{item.name}</option>)}
+                  <select
+                    value={selectedHospital}
+                    onChange={(e) => {
+                      setSelectedHospital(e.target.value);
+                      setSelectedTime("");
+                    }}
+                  >
+                    {(bookingDoctor.hospitals || []).map(
+                      (item, index) => (
+                        <option key={index} value={item.name}>
+                          {item.name}
+                        </option>
+                      )
+                    )}
                   </select>
+
                   <p>সিরিয়াল ফি: ৳{currentHospital?.fee || 0}</p>
                   <p>দিন: {currentHospital?.days || ""}</p>
+
                   <label>তারিখ</label>
-                  <input required type="date" min={new Date().toISOString().split("T")[0]} value={date} onChange={(e) => setDate(e.target.value)} />
+                  <input
+                    required
+                    type="date"
+                    min={new Date().toISOString().split("T")[0]}
+                    value={date}
+                    onChange={(e) => setDate(e.target.value)}
+                  />
+
                   <label>সময় নির্বাচন করুন</label>
-                  <select required value={selectedTime} onChange={(e) => setSelectedTime(e.target.value)}>
+                  <select
+                    required
+                    value={selectedTime}
+                    onChange={(e) => setSelectedTime(e.target.value)}
+                  >
                     <option value="">সময় নির্বাচন করুন</option>
-                    {(currentHospital?.times || []).map((time, index) => <option key={index} value={time}>{time}</option>)}
+
+                    {(currentHospital?.times || []).map(
+                      (time, index) => (
+                        <option key={index} value={time}>
+                          {time}
+                        </option>
+                      )
+                    )}
                   </select>
-                  <button type="submit" className="booking-button">WhatsApp-এ সিরিয়াল অনুরোধ পাঠান</button>
+
+                  <button
+                    type="submit"
+                    className="booking-button"
+                  >
+                    WhatsApp-এ সিরিয়াল অনুরোধ পাঠান
+                  </button>
                 </form>
-                {message && <p className="status-message">{message}</p>}
-                <p className="demo-note">হাসপাতাল নিশ্চিত না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।</p>
+
+                {message && (
+                  <p className="status-message">{message}</p>
+                )}
+
+                <p className="demo-note">
+                  হাসপাতাল নিশ্চিত না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।
+                </p>
               </div>
             </div>
           )}
-          <footer><p>© {new Date().getFullYear()} ডাক্তারসেবা</p><p>সহজে ডাক্তার খুঁজুন, সহজে সিরিয়াল নিন।</p></footer>
+
+          <footer>
+            <p>© {new Date().getFullYear()} ডাক্তারসেবা</p>
+            <p>সহজে ডাক্তার খুঁজুন, সহজে সিরিয়াল নিন।</p>
+          </footer>
         </>
       ) : (
         <div className="admin-app">
@@ -512,45 +759,132 @@ export default function App() {
               <form className="admin-login" onSubmit={handleLogin}>
                 <div className="admin-logo">🩺 ডাক্তারসেবা</div>
                 <h2>Admin Login</h2>
+
                 <label>ইমেইল</label>
-                <input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Admin Email" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Admin Email"
+                />
+
                 <label>পাসওয়ার্ড</label>
-                <input type="password" required value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Password" />
-                {loginError && <p className="admin-error">{loginError}</p>}
-                <button className="admin-primary-button" type="submit">Login</button>
-                <button type="button" className="admin-back-button" onClick={() => setAdminPage(false)}>ওয়েবসাইটে ফিরে যান</button>
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Password"
+                />
+
+                {loginError && (
+                  <p className="admin-error">{loginError}</p>
+                )}
+
+                <button
+                  className="admin-primary-button"
+                  type="submit"
+                >
+                  Login
+                </button>
+
+                <button
+                  type="button"
+                  className="admin-back-button"
+                  onClick={() => setAdminPage(false)}
+                >
+                  ওয়েবসাইটে ফিরে যান
+                </button>
               </form>
             </div>
           ) : (
             <div className="admin-layout">
               <aside className="admin-sidebar">
-                <h2>🩺 ডাক্তারসেবা</h2><p>Main Admin</p>
-                <button onClick={() => changeMenu("dashboard")}>Dashboard</button>
-                <button onClick={() => changeMenu("hospitalAdd")}>হাসপাতাল যোগ করুন</button>
-                <button onClick={() => changeMenu("hospitalList")}>হাসপাতালের তালিকা</button>
-                <button onClick={() => changeMenu("doctorAdd")}>ডাক্তার যোগ করুন</button>
-                <button onClick={() => changeMenu("doctorList")}>ডাক্তারের তালিকা</button>
-                <button className="admin-sidebar-logout" onClick={logout}>Logout</button>
+                <h2>🩺 ডাক্তারসেবা</h2>
+                <p>Main Admin</p>
+
+                <button onClick={() => changeMenu("dashboard")}>
+                  Dashboard
+                </button>
+
+                <button onClick={() => changeMenu("hospitalAdd")}>
+                  হাসপাতাল যোগ করুন
+                </button>
+
+                <button onClick={() => changeMenu("hospitalList")}>
+                  হাসপাতালের তালিকা
+                </button>
+
+                <button onClick={() => changeMenu("doctorAdd")}>
+                  ডাক্তার যোগ করুন
+                </button>
+
+                <button onClick={() => changeMenu("doctorList")}>
+                  ডাক্তারের তালিকা
+                </button>
+
+                <button
+                  className="admin-sidebar-logout"
+                  onClick={logout}
+                >
+                  Logout
+                </button>
               </aside>
 
               <main className="admin-main">
                 <div className="admin-topbar">
-                  <h2>{activeMenu === "dashboard" ? "Dashboard" : activeMenu === "hospitalAdd" ? "হাসপাতাল যোগ / সম্পাদনা" : activeMenu === "hospitalList" ? "হাসপাতালের তালিকা" : activeMenu === "doctorAdd" ? "ডাক্তার যোগ / সম্পাদনা" : "ডাক্তারের তালিকা"}</h2>
-                  <button onClick={() => setAdminPage(false)}>ওয়েবসাইট দেখুন</button>
+                  <h2>
+                    {activeMenu === "dashboard"
+                      ? "Dashboard"
+                      : activeMenu === "hospitalAdd"
+                      ? "হাসপাতাল যোগ / সম্পাদনা"
+                      : activeMenu === "hospitalList"
+                      ? "হাসপাতালের তালিকা"
+                      : activeMenu === "doctorAdd"
+                      ? "ডাক্তার যোগ / সম্পাদনা"
+                      : "ডাক্তারের তালিকা"}
+                  </h2>
+
+                  <button onClick={() => setAdminPage(false)}>
+                    ওয়েবসাইট দেখুন
+                  </button>
                 </div>
-                {adminMessage && <p className="admin-success">{adminMessage}</p>}
+
+                {adminMessage && (
+                  <p className="admin-success">{adminMessage}</p>
+                )}
 
                 {activeMenu === "dashboard" && (
                   <>
                     <div className="admin-stats">
-                      <div className="admin-stat-card"><h3>মোট ডাক্তার</h3><h2>{doctors.length}</h2></div>
-                      <div className="admin-stat-card"><h3>মোট হাসপাতাল</h3><h2>{hospitals.length}</h2></div>
-                      <div className="admin-stat-card"><h3>মোট হাসপাতাল শিডিউল</h3><h2>{totalSchedules}</h2></div>
+                      <div className="admin-stat-card">
+                        <h3>মোট ডাক্তার</h3>
+                        <h2>{doctors.length}</h2>
+                      </div>
+
+                      <div className="admin-stat-card">
+                        <h3>মোট হাসপাতাল</h3>
+                        <h2>{hospitals.length}</h2>
+                      </div>
+
+                      <div className="admin-stat-card">
+                        <h3>মোট হাসপাতাল শিডিউল</h3>
+                        <h2>{totalSchedules}</h2>
+                      </div>
                     </div>
+
                     <div className="admin-panel-card">
                       <h3>স্বাগতম, Main Admin</h3>
-                      <p>এখান থেকে ডাক্তার ও হাসপাতালের তথ্য পরিচালনা করতে পারবেন।</p>
-                      <p><strong>সতর্কতা:</strong> তথ্য আপাতত শুধু এই ব্রাউজারের Local Storage-এ থাকে; Firestore-এ সিঙ্ক হয় না।</p>
+                      <p>
+                        এখান থেকে ডাক্তার ও হাসপাতালের তথ্য পরিচালনা
+                        করতে পারবেন।
+                      </p>
+                      <p>
+                        <strong>সতর্কতা:</strong> তথ্য আপাতত শুধু এই
+                        ব্রাউজারের Local Storage-এ থাকে; Firestore-এ
+                        সিঙ্ক হয় না।
+                      </p>
                     </div>
                   </>
                 )}
@@ -559,15 +893,65 @@ export default function App() {
                   <div className="admin-panel-card">
                     <form onSubmit={saveHospital}>
                       <div className="admin-form-grid">
-                        <label>হাসপাতালের বাংলা নাম<input required name="name" value={hospitalForm.name} onChange={handleHospitalChange} placeholder="হাসপাতালের নাম" /></label>
-                        <label>হাসপাতালের ইংরেজি নাম<input name="englishName" value={hospitalForm.englishName} onChange={handleHospitalChange} placeholder="Hospital Name" /></label>
-                        <label>WhatsApp নম্বর<input name="whatsapp" value={hospitalForm.whatsapp} onChange={handleHospitalChange} placeholder="8801XXXXXXXXX" /></label>
+                        <label>
+                          হাসপাতালের বাংলা নাম
+                          <input
+                            required
+                            name="name"
+                            value={hospitalForm.name}
+                            onChange={handleHospitalChange}
+                            placeholder="হাসপাতালের নাম"
+                          />
+                        </label>
+
+                        <label>
+                          হাসপাতালের ইংরেজি নাম
+                          <input
+                            name="englishName"
+                            value={hospitalForm.englishName}
+                            onChange={handleHospitalChange}
+                            placeholder="Hospital Name"
+                          />
+                        </label>
+
+                        <label>
+                          WhatsApp নম্বর
+                          <input
+                            name="whatsapp"
+                            value={hospitalForm.whatsapp}
+                            onChange={handleHospitalChange}
+                            placeholder="8801XXXXXXXXX"
+                          />
+                        </label>
                       </div>
+
                       <div className="admin-form-actions">
-                        <button className="admin-primary-button" type="submit">{editingHospitalId !== null ? "আপডেট করুন" : "হাসপাতাল যোগ করুন"}</button>
-                        <button type="button" className="admin-cancel-button" onClick={() => { setHospitalForm(emptyHospital); setEditingHospitalId(null); }}>বাতিল</button>
+                        <button
+                          className="admin-primary-button"
+                          type="submit"
+                        >
+                          {editingHospitalId !== null
+                            ? "আপডেট করুন"
+                            : "হাসপাতাল যোগ করুন"}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="admin-cancel-button"
+                          onClick={() => {
+                            setHospitalForm(emptyHospital);
+                            setEditingHospitalId(null);
+                          }}
+                        >
+                          বাতিল
+                        </button>
                       </div>
-                      <p className="demo-note">Hospital Admin অ্যাকাউন্ট তৈরি এখনো চালু নয়। Spark Free প্ল্যানে নিরাপদ সার্ভার-সাইড ব্যবস্থা ছাড়া এটি করা যাবে না।</p>
+
+                      <p className="demo-note">
+                        Hospital Admin অ্যাকাউন্ট তৈরি এখনো চালু নয়।
+                        Spark Free প্ল্যানে নিরাপদ সার্ভার-সাইড ব্যবস্থা
+                        ছাড়া এটি করা যাবে না।
+                      </p>
                     </form>
                   </div>
                 )}
@@ -576,20 +960,48 @@ export default function App() {
                   <div className="admin-panel-card">
                     <div className="admin-table-wrap">
                       <table className="admin-table">
-                        <thead><tr><th>হাসপাতালের নাম</th><th>ইংরেজি নাম</th><th>WhatsApp</th><th>কাজ</th></tr></thead>
+                        <thead>
+                          <tr>
+                            <th>হাসপাতালের নাম</th>
+                            <th>ইংরেজি নাম</th>
+                            <th>WhatsApp</th>
+                            <th>কাজ</th>
+                          </tr>
+                        </thead>
+
                         <tbody>
                           {hospitals.map((hospital) => (
                             <tr key={hospital.id}>
-                              <td>{hospital.name}</td><td>{hospital.englishName}</td><td>{hospital.whatsapp}</td>
-                              <td><div className="admin-row-actions">
-                                <button onClick={() => editHospital(hospital)}>Edit</button>
-                                <button className="admin-delete-button" onClick={() => deleteHospital(hospital.id)}>Delete</button>
-                              </div></td>
+                              <td>{hospital.name}</td>
+                              <td>{hospital.englishName}</td>
+                              <td>{hospital.whatsapp}</td>
+
+                              <td>
+                                <div className="admin-row-actions">
+                                  <button
+                                    onClick={() => editHospital(hospital)}
+                                  >
+                                    Edit
+                                  </button>
+
+                                  <button
+                                    className="admin-delete-button"
+                                    onClick={() =>
+                                      deleteHospital(hospital.id)
+                                    }
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
-                      {hospitals.length === 0 && <p>এখনো কোনো হাসপাতাল যোগ করা হয়নি।</p>}
+
+                      {hospitals.length === 0 && (
+                        <p>এখনো কোনো হাসপাতাল যোগ করা হয়নি।</p>
+                      )}
                     </div>
                   </div>
                 )}
@@ -598,33 +1010,182 @@ export default function App() {
                   <div className="admin-panel-card">
                     <form onSubmit={saveDoctor}>
                       <div className="admin-form-grid">
-                        <label>ডাক্তারের বাংলা নাম<input required name="name" value={doctorForm.name} onChange={handleDoctorChange} placeholder="ডাক্তারের নাম" /></label>
-                        <label>ডাক্তারের ইংরেজি নাম<input name="englishName" value={doctorForm.englishName} onChange={handleDoctorChange} placeholder="Doctor Name" /></label>
-                        <label>ডিগ্রি<input name="degree" value={doctorForm.degree} onChange={handleDoctorChange} placeholder="এমবিবিএস, এমডি" /></label>
-                        <label>বিশেষজ্ঞতা<input required name="specialty" value={doctorForm.specialty} onChange={handleDoctorChange} placeholder="হৃদরোগ বিশেষজ্ঞ" /></label>
-                        <label>ডাক্তারের ছবি<input type="file" accept="image/*" onChange={handleDoctorPhoto} /></label>
+                        <label>
+                          ডাক্তারের বাংলা নাম
+                          <input
+                            required
+                            name="name"
+                            value={doctorForm.name}
+                            onChange={handleDoctorChange}
+                            placeholder="ডাক্তারের নাম"
+                          />
+                        </label>
+
+                        <label>
+                          ডাক্তারের ইংরেজি নাম
+                          <input
+                            name="englishName"
+                            value={doctorForm.englishName}
+                            onChange={handleDoctorChange}
+                            placeholder="Doctor Name"
+                          />
+                        </label>
+
+                        <label>
+                          ডিগ্রি
+                          <input
+                            name="degree"
+                            value={doctorForm.degree}
+                            onChange={handleDoctorChange}
+                            placeholder="এমবিবিএস, এমডি"
+                          />
+                        </label>
+
+                        <label>
+                          বিশেষজ্ঞতা
+                          <input
+                            required
+                            name="specialty"
+                            value={doctorForm.specialty}
+                            onChange={handleDoctorChange}
+                            placeholder="হৃদরোগ বিশেষজ্ঞ"
+                          />
+                        </label>
+
+                        <label>
+                          ডাক্তারের ছবি
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleDoctorPhoto}
+                          />
+                        </label>
                       </div>
-                      {doctorPhoto && <div style={{ marginTop: 15 }}><DoctorPhoto doctor={{ name: doctorForm.name, photo: doctorPhoto }} /></div>}
+
+                      {doctorPhoto && (
+                        <div className="doctor-preview">
+                          <DoctorPhoto
+                            doctor={{
+                              name: doctorForm.name,
+                              photo: doctorPhoto,
+                            }}
+                          />
+                        </div>
+                      )}
+
                       <hr />
+
                       <h3>হাসপাতাল ও চেম্বারের সময়</h3>
+
                       <div className="admin-form-grid">
-                        <label>হাসপাতাল নির্বাচন<select value={scheduleHospitalName} onChange={(e) => setScheduleHospitalName(e.target.value)}><option value="">হাসপাতাল নির্বাচন করুন</option>{hospitals.map((hospital) => <option key={hospital.id} value={hospital.name}>{hospital.name}</option>)}</select></label>
-                        <label>সিরিয়াল ফি<input type="number" min="0" value={scheduleFee} onChange={(e) => setScheduleFee(e.target.value)} placeholder="800" /></label>
-                        <label>চেম্বারের দিন<input value={scheduleDays} onChange={(e) => setScheduleDays(e.target.value)} placeholder="রবি, মঙ্গল, বৃহস্পতি" /></label>
-                        <label>সময়<input value={scheduleTimes} onChange={(e) => setScheduleTimes(e.target.value)} placeholder="সকাল ১০টা, দুপুর ১২টা" /></label>
+                        <label>
+                          হাসপাতাল নির্বাচন
+                          <select
+                            value={scheduleHospitalName}
+                            onChange={(e) =>
+                              setScheduleHospitalName(e.target.value)
+                            }
+                          >
+                            <option value="">
+                              হাসপাতাল নির্বাচন করুন
+                            </option>
+
+                            {hospitals.map((hospital) => (
+                              <option
+                                key={hospital.id}
+                                value={hospital.name}
+                              >
+                                {hospital.name}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+
+                        <label>
+                          সিরিয়াল ফি
+                          <input
+                            type="number"
+                            min="0"
+                            value={scheduleFee}
+                            onChange={(e) =>
+                              setScheduleFee(e.target.value)
+                            }
+                            placeholder="800"
+                          />
+                        </label>
+
+                        <label>
+                          চেম্বারের দিন
+                          <input
+                            value={scheduleDays}
+                            onChange={(e) =>
+                              setScheduleDays(e.target.value)
+                            }
+                            placeholder="রবি, মঙ্গল, বৃহস্পতি"
+                          />
+                        </label>
+
+                        <label>
+                          সময়
+                          <input
+                            value={scheduleTimes}
+                            onChange={(e) =>
+                              setScheduleTimes(e.target.value)
+                            }
+                            placeholder="সকাল ১০টা, দুপুর ১২টা"
+                          />
+                        </label>
                       </div>
-                      <button type="button" className="admin-primary-button" onClick={addSchedule}>হাসপাতাল যুক্ত করুন</button>
+
+                      <button
+                        type="button"
+                        className="admin-primary-button"
+                        onClick={addSchedule}
+                      >
+                        হাসপাতাল যুক্ত করুন
+                      </button>
+
                       <div>
                         {doctorSchedules.map((schedule, index) => (
                           <div key={index}>
-                            <p>{schedule.name} — ৳{schedule.fee} — {schedule.days} — {(schedule.times || []).join(", ")}</p>
-                            <button type="button" className="admin-delete-button" onClick={() => setDoctorSchedules((prev) => prev.filter((_, i) => i !== index))}>বাদ দিন</button>
+                            <p>
+                              {schedule.name} — ৳{schedule.fee} —{" "}
+                              {schedule.days} —{" "}
+                              {(schedule.times || []).join(", ")}
+                            </p>
+
+                            <button
+                              type="button"
+                              className="admin-delete-button"
+                              onClick={() =>
+                                setDoctorSchedules((prev) =>
+                                  prev.filter((_, i) => i !== index)
+                                )
+                              }
+                            >
+                              বাদ দিন
+                            </button>
                           </div>
                         ))}
                       </div>
+
                       <div className="admin-form-actions">
-                        <button className="admin-primary-button" type="submit">{editingId !== null ? "ডাক্তারের তথ্য আপডেট করুন" : "ডাক্তার যোগ করুন"}</button>
-                        <button type="button" className="admin-cancel-button" onClick={resetDoctorForm}>বাতিল</button>
+                        <button
+                          className="admin-primary-button"
+                          type="submit"
+                        >
+                          {editingId !== null
+                            ? "ডাক্তারের তথ্য আপডেট করুন"
+                            : "ডাক্তার যোগ করুন"}
+                        </button>
+
+                        <button
+                          type="button"
+                          className="admin-cancel-button"
+                          onClick={resetDoctorForm}
+                        >
+                          বাতিল
+                        </button>
                       </div>
                     </form>
                   </div>
@@ -634,18 +1195,52 @@ export default function App() {
                   <div className="admin-panel-card">
                     <div className="admin-table-wrap">
                       <table className="admin-table">
-                        <thead><tr><th>ডাক্তারের নাম</th><th>বিশেষজ্ঞতা</th><th>হাসপাতাল</th><th>কাজ</th></tr></thead>
+                        <thead>
+                          <tr>
+                            <th>ডাক্তারের নাম</th>
+                            <th>বিশেষজ্ঞতা</th>
+                            <th>হাসপাতাল</th>
+                            <th>কাজ</th>
+                          </tr>
+                        </thead>
+
                         <tbody>
                           {doctors.map((doctor) => (
                             <tr key={doctor.id}>
-                              <td>{doctor.name}</td><td>{doctor.specialty}</td>
-                              <td>{(doctor.hospitals || []).map((item) => item.name).join(", ")}</td>
-                              <td><div className="admin-row-actions"><button onClick={() => editDoctor(doctor)}>Edit</button><button className="admin-delete-button" onClick={() => deleteDoctor(doctor.id)}>Delete</button></div></td>
+                              <td>{doctor.name}</td>
+                              <td>{doctor.specialty}</td>
+                              <td>
+                                {(doctor.hospitals || [])
+                                  .map((item) => item.name)
+                                  .join(", ")}
+                              </td>
+
+                              <td>
+                                <div className="admin-row-actions">
+                                  <button
+                                    onClick={() => editDoctor(doctor)}
+                                  >
+                                    Edit
+                                  </button>
+
+                                  <button
+                                    className="admin-delete-button"
+                                    onClick={() =>
+                                      deleteDoctor(doctor.id)
+                                    }
+                                  >
+                                    Delete
+                                  </button>
+                                </div>
+                              </td>
                             </tr>
                           ))}
                         </tbody>
                       </table>
-                      {doctors.length === 0 && <p>এখনো কোনো ডাক্তার যোগ করা হয়নি।</p>}
+
+                      {doctors.length === 0 && (
+                        <p>এখনো কোনো ডাক্তার যোগ করা হয়নি।</p>
+                      )}
                     </div>
                   </div>
                 )}

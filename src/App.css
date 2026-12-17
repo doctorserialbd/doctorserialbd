@@ -115,15 +115,33 @@ button:hover {
   box-shadow: 0 7px 22px rgba(16,44,74,0.08);
 }
 
+/* বড় ডাক্তারের ছবির ঘর */
 .doctor-image {
-  height: 115px;
-  background: #e3f5f3;
-  border-radius: 10px;
+  width: 100%;
+  height: 260px;
+  background: #ffffff;
+  border-radius: 12px;
   display: flex;
   justify-content: center;
   align-items: center;
-  font-size: 65px;
-  margin-bottom: 18px;
+  overflow: hidden;
+  font-size: 80px;
+  margin-bottom: 20px;
+}
+
+/* ছবির সম্পূর্ণ অংশ দেখা যাবে */
+.doctor-photo-full {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center;
+  border-radius: inherit;
+  display: block;
+}
+
+.doctor-preview {
+  margin-top: 20px;
+  max-width: 420px;
 }
 
 .doctor-card h3 {
@@ -394,7 +412,7 @@ footer {
   font-size: 14px;
 }
 
-/* Admin Dashboard - refreshed card design */
+/* Admin Dashboard */
 .admin-layout {
   display: flex;
   min-height: 100vh;
@@ -771,6 +789,10 @@ footer {
 
   .doctor-list {
     grid-template-columns: 1fr;
+  }
+
+  .doctor-image {
+    height: 300px;
   }
 
   .booking-modal {
