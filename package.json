@@ -11,6 +11,7 @@
     "deploy:firebase": "firebase deploy --only functions,firestore:rules"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.109.0",
     "firebase": "^13.5.1",
     "firebase-admin": "^14.7.0",
     "react": "^19.3.1",

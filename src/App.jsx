@@ -1,25 +1,21 @@
+
 import { useEffect, useState } from "react";
 import "./App.css";
-import {
-  signInWithEmailAndPassword,
-  onAuthStateChanged,
-  signOut,
-} from "firebase/auth";
-import { auth } from "./firebase";
+import { supabase } from "./supabase";
 
 // শুরুতে কোনো নমুনা ডাক্তার থাকবে না
 const initialDoctors = [];
-const emptyDoctor = { name: "", englishName: "", degree: "", specialty: "" };
-const emptyHospital = { name: "", englishName: "", whatsapp: "" };
-
-function readStorage(key, fallback) {
-  try {
-    const value = localStorage.getItem(key);
-    return value ? JSON.parse(value) : fallback;
-  } catch {
-    return fallback;
-  }
-}
+const emptyDoctor = {
+  name: "",
+  englishName: "",
+  degree: "",
+  specialty: "",
+};
+const emptyHospital = {
+  name: "",
+  englishName: "",
+  whatsapp: "",
+};
 
 function compressImage(file) {
   return new Promise((resolve, reject) => {
@@ -77,8 +73,23 @@ function DoctorPhoto({ doctor, className = "doctor-image" }) {
 }
 
 export default function App() {
-  const [doctors, setDoctors] = useState(initialDoctors);
-  const [hospitals, setHospitals] = useState([]);
+  const [doctors, setDoctors] = useState(() => {
+    try {
+      const value = localStorage.getItem("doctorsheba_doctors");
+      return value ? JSON.parse(value) : initialDoctors;
+    } catch {
+      return initialDoctors;
+    }
+  });
+
+  const [hospitals, setHospitals] = useState(() => {
+    try {
+      const value = localStorage.getItem("doctorsheba_hospitals");
+      return value ? JSON.parse(value) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const [search, setSearch] = useState("");
   const [hospitalSearch, setHospitalSearch] = useState("");
@@ -95,6 +106,14 @@ export default function App() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
+
+  // Password Recovery states
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
+  const [recoveryError, setRecoveryError] = useState("");
+  const [recoverySuccess, setRecoverySuccess] = useState("");
+
   const [activeMenu, setActiveMenu] = useState("dashboard");
   const [adminMessage, setAdminMessage] = useState("");
 
@@ -105,35 +124,74 @@ export default function App() {
 
   const [hospitalForm, setHospitalForm] = useState(emptyHospital);
   const [editingHospitalId, setEditingHospitalId] = useState(null);
+
+  // Hospital Admin account fields
+  const [hospitalUsername, setHospitalUsername] = useState("");
+  const [hospitalPassword, setHospitalPassword] = useState("");
+  const [hospitalSaving, setHospitalSaving] = useState(false);
+
   const [scheduleHospitalName, setScheduleHospitalName] = useState("");
   const [scheduleFee, setScheduleFee] = useState("");
   const [scheduleDays, setScheduleDays] = useState("");
   const [scheduleTimes, setScheduleTimes] = useState("");
 
-  // Firebase Authentication দিয়ে Main Admin-এর লগইন যাচাই
+  // Supabase session এবং Password Recovery যাচাই
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
+    let mounted = true;
+
+    async function checkUser(user) {
       if (!user) {
-        setLoggedIn(false);
+        if (mounted) setLoggedIn(false);
         return;
       }
 
-      try {
-        const tokenResult = await user.getIdTokenResult();
+      const { data: profile, error } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("user_id", user.id)
+        .maybeSingle();
 
-        if (tokenResult.claims.role === "mainAdmin") {
-          setLoggedIn(true);
-        } else {
-          setLoggedIn(false);
-          await signOut(auth);
-        }
-      } catch (error) {
-        console.error("Auth check error:", error);
-        setLoggedIn(false);
+      if (!mounted) return;
+
+      if (error || profile?.role !== "main_admin") {
+        await supabase.auth.signOut();
+        if (mounted) setLoggedIn(false);
+        return;
+      }
+
+      setLoggedIn(true);
+    }
+
+    supabase.auth.getSession().then(({ data, error }) => {
+      if (error) {
+        console.error("Session error:", error);
+        return;
+      }
+
+      if (mounted) {
+        checkUser(data.session?.user);
       }
     });
 
-    return () => unsubscribe();
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (event === "PASSWORD_RECOVERY" && mounted) {
+        setAdminPage(true);
+        setRecoveryMode(true);
+        setRecoveryError("");
+        setRecoverySuccess("");
+      }
+
+      Promise.resolve().then(() => {
+        if (mounted) checkUser(session?.user);
+      });
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, []);
 
   // তথ্য আপাতত এই ব্রাউজারের Local Storage-এ থাকে
@@ -234,42 +292,102 @@ export default function App() {
     );
   }
 
+  // Main Admin Login
   async function handleLogin(event) {
     event.preventDefault();
     setLoginError("");
 
     try {
-      const credential = await signInWithEmailAndPassword(
-        auth,
-        email.trim().toLowerCase(),
-        password
-      );
+      const { data, error } = await supabase.auth.signInWithPassword({
+        email: email.trim().toLowerCase(),
+        password,
+      });
 
-      const tokenResult = await credential.user.getIdTokenResult(true);
+      if (error) throw error;
 
-      if (tokenResult.claims.role === "mainAdmin") {
-        setLoggedIn(true);
-        setActiveMenu("dashboard");
-        setPassword("");
-      } else {
-        await signOut(auth);
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("user_id", data.user.id)
+        .maybeSingle();
+
+      if (profileError || profile?.role !== "main_admin") {
+        await supabase.auth.signOut();
+        setLoggedIn(false);
         setLoginError("এই অ্যাকাউন্টে Main Admin অনুমতি নেই।");
+        return;
       }
+
+      setLoggedIn(true);
+      setActiveMenu("dashboard");
+      setPassword("");
     } catch (error) {
       console.error("Login error:", error);
       setLoginError("ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।");
     }
   }
 
+  // নতুন Password সেট করা
+  async function handlePasswordReset(event) {
+    event.preventDefault();
+
+    setRecoveryError("");
+    setRecoverySuccess("");
+
+    if (newPassword.length < 8) {
+      setRecoveryError("পাসওয়ার্ড কমপক্ষে ৮ অক্ষরের হতে হবে।");
+      return;
+    }
+
+    if (newPassword !== confirmNewPassword) {
+      setRecoveryError("দুটি পাসওয়ার্ড মিলছে না।");
+      return;
+    }
+
+    try {
+      const { data, error } = await supabase.auth.updateUser({
+        password: newPassword,
+      });
+
+      if (error) throw error;
+
+      const { data: profile, error: profileError } = await supabase
+        .from("profiles")
+        .select("role")
+        .eq("user_id", data.user.id)
+        .maybeSingle();
+
+      if (profileError || profile?.role !== "main_admin") {
+        throw new Error("এই অ্যাকাউন্টে Main Admin অনুমতি পাওয়া যায়নি।");
+      }
+
+      setRecoverySuccess("পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।");
+      setNewPassword("");
+      setConfirmNewPassword("");
+      setRecoveryMode(false);
+      setLoggedIn(true);
+      setActiveMenu("dashboard");
+    } catch (error) {
+      console.error("Password reset error:", error);
+      setRecoveryError(
+        error.message || "পাসওয়ার্ড পরিবর্তন করা যায়নি। আবার চেষ্টা করুন।"
+      );
+    }
+  }
+
   async function logout() {
     try {
-      await signOut(auth);
+      const { error } = await supabase.auth.signOut();
+
+      if (error) throw error;
+
       setLoggedIn(false);
       setAdminPage(false);
       setActiveMenu("dashboard");
       setEmail("");
       setPassword("");
       setLoginError("");
+      setRecoveryMode(false);
     } catch (error) {
       console.error("Logout error:", error);
       alert("Logout করা যায়নি। আবার চেষ্টা করুন।");
@@ -281,13 +399,20 @@ export default function App() {
     setHospitalForm((prev) => ({ ...prev, [name]: value }));
   }
 
-  // হাসপাতালের তথ্য স্থানীয়ভাবে যোগ হয়
-  function saveHospital(event) {
+  // হাসপাতাল যোগ এবং Hospital Admin account তৈরি
+  async function saveHospital(event) {
     event.preventDefault();
 
-    const name = hospitalForm.name.trim();
+    if (hospitalSaving) return;
 
-    if (!name) return alert("হাসপাতালের নাম লিখুন।");
+    const name = hospitalForm.name.trim();
+    const username = hospitalUsername.trim().toLowerCase();
+    const adminPassword = hospitalPassword;
+
+    if (!name) {
+      alert("হাসপাতালের নাম লিখুন।");
+      return;
+    }
 
     const duplicate = hospitals.some(
       (item) =>
@@ -295,8 +420,12 @@ export default function App() {
         item.id !== editingHospitalId
     );
 
-    if (duplicate) return alert("এই হাসপাতাল আগে থেকেই রয়েছে।");
+    if (duplicate) {
+      alert("এই হাসপাতাল আগে থেকেই রয়েছে।");
+      return;
+    }
 
+    // পুরোনো হাসপাতাল Edit
     if (editingHospitalId !== null) {
       const oldHospital = hospitals.find(
         (item) => item.id === editingHospitalId
@@ -305,8 +434,8 @@ export default function App() {
       const updated = {
         id: editingHospitalId,
         name,
-        englishName: hospitalForm.englishName || "",
-        whatsapp: hospitalForm.whatsapp || "",
+        englishName: hospitalForm.englishName.trim(),
+        whatsapp: hospitalForm.whatsapp.trim(),
       };
 
       setHospitals((prev) =>
@@ -334,23 +463,96 @@ export default function App() {
       }
 
       setAdminMessage("হাসপাতালের তথ্য আপডেট হয়েছে।");
-    } else {
-      setHospitals((prev) => [
-        ...prev,
-        {
-          id: Date.now(),
-          name,
-          englishName: hospitalForm.englishName || "",
-          whatsapp: hospitalForm.whatsapp || "",
-        },
-      ]);
-
-      setAdminMessage("হাসপাতাল যোগ হয়েছে।");
+      setHospitalForm(emptyHospital);
+      setEditingHospitalId(null);
+      setHospitalUsername("");
+      setHospitalPassword("");
+      setActiveMenu("hospitalList");
+      return;
     }
 
-    setHospitalForm(emptyHospital);
-    setEditingHospitalId(null);
-    setActiveMenu("hospitalList");
+    // নতুন Hospital Admin-এর Username যাচাই
+    if (!/^[a-z0-9_.-]{3,60}$/.test(username)) {
+      alert(
+        "Username ৩-৬০ অক্ষরের হতে হবে। ইংরেজি ছোট হাতের অক্ষর, সংখ্যা, ডট, হাইফেন বা আন্ডারস্কোর ব্যবহার করুন।"
+      );
+      return;
+    }
+
+    if (adminPassword.length < 12 || adminPassword.length > 128) {
+      alert("Password কমপক্ষে ১২ অক্ষর এবং সর্বোচ্চ ১২৮ অক্ষরের হতে হবে।");
+      return;
+    }
+
+    try {
+      setHospitalSaving(true);
+      setAdminMessage("");
+
+      const { data, error } = await supabase.functions.invoke(
+        "create-hospital-admin",
+        {
+          body: {
+            name,
+            username,
+            password: adminPassword,
+          },
+        }
+      );
+
+      if (error) throw error;
+
+      if (!data?.success || !data?.hospital?.id) {
+        throw new Error(
+          data?.error || "Hospital Admin তৈরি করা যায়নি।"
+        );
+      }
+
+      const hospitalId = data.hospital.id;
+
+      // ইংরেজি নাম ও WhatsApp Supabase-এ সংরক্ষণ
+      const { error: updateError } = await supabase
+        .from("hospitals")
+        .update({
+          english_name: hospitalForm.englishName.trim() || null,
+          whatsapp: hospitalForm.whatsapp.trim() || null,
+        })
+        .eq("id", hospitalId);
+
+      const newHospital = {
+        id: hospitalId,
+        name: data.hospital.name,
+        englishName: hospitalForm.englishName.trim(),
+        whatsapp: hospitalForm.whatsapp.trim(),
+        username,
+      };
+
+      setHospitals((prev) => [...prev, newHospital]);
+
+      setHospitalForm(emptyHospital);
+      setHospitalUsername("");
+      setHospitalPassword("");
+      setEditingHospitalId(null);
+      setActiveMenu("hospitalList");
+
+      if (updateError) {
+        console.error("Hospital details update error:", updateError);
+        setAdminMessage(
+          "Hospital Admin তৈরি হয়েছে। তবে ইংরেজি নাম ও WhatsApp নম্বর Supabase-এ সংরক্ষণ হয়নি।"
+        );
+      } else {
+        setAdminMessage(
+          "হাসপাতাল ও Hospital Admin Account সফলভাবে তৈরি হয়েছে।"
+        );
+      }
+    } catch (error) {
+      console.error("Hospital creation error:", error);
+
+      setAdminMessage(
+        error.message || "হাসপাতাল তৈরি করা যায়নি।"
+      );
+    } finally {
+      setHospitalSaving(false);
+    }
   }
 
   function editHospital(hospital) {
@@ -360,6 +562,8 @@ export default function App() {
       whatsapp: hospital.whatsapp || "",
     });
 
+    setHospitalUsername("");
+    setHospitalPassword("");
     setEditingHospitalId(hospital.id);
     setActiveMenu("hospitalAdd");
     setAdminMessage("");
@@ -533,6 +737,8 @@ export default function App() {
     if (menu === "hospitalAdd") {
       setHospitalForm(emptyHospital);
       setEditingHospitalId(null);
+      setHospitalUsername("");
+      setHospitalPassword("");
     }
   }
 
@@ -754,7 +960,56 @@ export default function App() {
         </>
       ) : (
         <div className="admin-app">
-          {!loggedIn ? (
+          {recoveryMode ? (
+            <div className="admin-login-wrap">
+              <form
+                className="admin-login"
+                onSubmit={handlePasswordReset}
+              >
+                <div className="admin-logo">🩺 ডাক্তারসেবা</div>
+                <h2>নতুন পাসওয়ার্ড সেট করুন</h2>
+
+                <label>নতুন পাসওয়ার্ড</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="নতুন পাসওয়ার্ড"
+                />
+
+                <label>পাসওয়ার্ড আবার লিখুন</label>
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmNewPassword}
+                  onChange={(e) =>
+                    setConfirmNewPassword(e.target.value)
+                  }
+                  placeholder="পাসওয়ার্ড নিশ্চিত করুন"
+                />
+
+                {recoveryError && (
+                  <p className="admin-error">{recoveryError}</p>
+                )}
+
+                {recoverySuccess && (
+                  <p className="admin-success">{recoverySuccess}</p>
+                )}
+
+                <button
+                  className="admin-primary-button"
+                  type="submit"
+                >
+                  পাসওয়ার্ড পরিবর্তন করুন
+                </button>
+              </form>
+            </div>
+          ) : !loggedIn ? (
             <div className="admin-login-wrap">
               <form className="admin-login" onSubmit={handleLogin}>
                 <div className="admin-logo">🩺 ডাক্তারসেবা</div>
@@ -881,9 +1136,9 @@ export default function App() {
                         করতে পারবেন।
                       </p>
                       <p>
-                        <strong>সতর্কতা:</strong> তথ্য আপাতত শুধু এই
-                        ব্রাউজারের Local Storage-এ থাকে; Firestore-এ
-                        সিঙ্ক হয় না।
+                        <strong>সতর্কতা:</strong> ডাক্তার ও হাসপাতালের
+                        তালিকার অনেক তথ্য এখনো এই ব্রাউজারের Local
+                        Storage-এ থাকে। সব তথ্য Supabase-এ সিঙ্ক হয় না।
                       </p>
                     </div>
                   </>
@@ -923,23 +1178,62 @@ export default function App() {
                             placeholder="8801XXXXXXXXX"
                           />
                         </label>
+
+                        {editingHospitalId === null && (
+                          <>
+                            <label>
+                              Hospital Admin Username
+                              <input
+                                required
+                                value={hospitalUsername}
+                                onChange={(e) =>
+                                  setHospitalUsername(e.target.value)
+                                }
+                                placeholder="hospital_admin"
+                                autoComplete="username"
+                              />
+                            </label>
+
+                            <label>
+                              Hospital Admin Password
+                              <input
+                                required
+                                type="password"
+                                minLength={12}
+                                maxLength={128}
+                                value={hospitalPassword}
+                                onChange={(e) =>
+                                  setHospitalPassword(e.target.value)
+                                }
+                                placeholder="কমপক্ষে ১২ অক্ষর"
+                                autoComplete="new-password"
+                              />
+                            </label>
+                          </>
+                        )}
                       </div>
 
                       <div className="admin-form-actions">
                         <button
                           className="admin-primary-button"
                           type="submit"
+                          disabled={hospitalSaving}
                         >
-                          {editingHospitalId !== null
+                          {hospitalSaving
+                            ? "অপেক্ষা করুন..."
+                            : editingHospitalId !== null
                             ? "আপডেট করুন"
-                            : "হাসপাতাল যোগ করুন"}
+                            : "হাসপাতাল ও Admin তৈরি করুন"}
                         </button>
 
                         <button
                           type="button"
                           className="admin-cancel-button"
+                          disabled={hospitalSaving}
                           onClick={() => {
                             setHospitalForm(emptyHospital);
+                            setHospitalUsername("");
+                            setHospitalPassword("");
                             setEditingHospitalId(null);
                           }}
                         >
@@ -948,9 +1242,9 @@ export default function App() {
                       </div>
 
                       <p className="demo-note">
-                        Hospital Admin অ্যাকাউন্ট তৈরি এখনো চালু নয়।
-                        Spark Free প্ল্যানে নিরাপদ সার্ভার-সাইড ব্যবস্থা
-                        ছাড়া এটি করা যাবে না।
+                        Username কমপক্ষে ৩ অক্ষরের এবং Password
+                        কমপক্ষে ১২ অক্ষরের হতে হবে। Hospital Admin-এর
+                        অ্যাকাউন্ট Supabase-এ তৈরি হবে।
                       </p>
                     </form>
                   </div>
@@ -965,6 +1259,7 @@ export default function App() {
                             <th>হাসপাতালের নাম</th>
                             <th>ইংরেজি নাম</th>
                             <th>WhatsApp</th>
+                            <th>Username</th>
                             <th>কাজ</th>
                           </tr>
                         </thead>
@@ -975,6 +1270,7 @@ export default function App() {
                               <td>{hospital.name}</td>
                               <td>{hospital.englishName}</td>
                               <td>{hospital.whatsapp}</td>
+                              <td>{hospital.username || "—"}</td>
 
                               <td>
                                 <div className="admin-row-actions">
