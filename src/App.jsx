@@ -5,12 +5,14 @@ import { supabase } from "./supabase";
 
 // শুরুতে কোনো নমুনা ডাক্তার থাকবে না
 const initialDoctors = [];
+
 const emptyDoctor = {
   name: "",
   englishName: "",
   degree: "",
   specialty: "",
 };
+
 const emptyHospital = {
   name: "",
   englishName: "",
@@ -107,6 +109,12 @@ export default function App() {
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
 
+  // Forgot Password states
+  const [forgotPasswordMode, setForgotPasswordMode] = useState(false);
+  const [resetRequestError, setResetRequestError] = useState("");
+  const [resetRequestSuccess, setResetRequestSuccess] = useState("");
+  const [resetRequestLoading, setResetRequestLoading] = useState(false);
+
   // Password Recovery states
   const [recoveryMode, setRecoveryMode] = useState(false);
   const [newPassword, setNewPassword] = useState("");
@@ -135,7 +143,7 @@ export default function App() {
   const [scheduleDays, setScheduleDays] = useState("");
   const [scheduleTimes, setScheduleTimes] = useState("");
 
-  // Supabase session এবং Password Recovery যাচাই
+  // Supabase session যাচাই
   useEffect(() => {
     let mounted = true;
 
@@ -153,13 +161,27 @@ export default function App() {
 
       if (!mounted) return;
 
-      if (error || profile?.role !== "main_admin") {
+      // Profile query-তে সমস্যা হলে অকারণে signOut নয়
+      if (error) {
+        console.error("Session profile lookup error:", error);
+        setLoggedIn(false);
+        setLoginError(
+          "Profile যাচাই করা যায়নি: " + error.message
+        );
+        return;
+      }
+
+      if (profile?.role !== "main_admin") {
         await supabase.auth.signOut();
-        if (mounted) setLoggedIn(false);
+        if (mounted) {
+          setLoggedIn(false);
+          setLoginError("এই অ্যাকাউন্টে Main Admin অনুমতি নেই।");
+        }
         return;
       }
 
       setLoggedIn(true);
+      setLoginError("");
     }
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -176,16 +198,23 @@ export default function App() {
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((event, session) => {
-      if (event === "PASSWORD_RECOVERY" && mounted) {
+      if (!mounted) return;
+
+      if (event === "PASSWORD_RECOVERY") {
         setAdminPage(true);
         setRecoveryMode(true);
+        setForgotPasswordMode(false);
         setRecoveryError("");
         setRecoverySuccess("");
+        return;
       }
 
-      Promise.resolve().then(() => {
-        if (mounted) checkUser(session?.user);
-      });
+      if (event === "SIGNED_OUT") {
+        setLoggedIn(false);
+      }
+
+      // SIGNED_IN-এর সময় handleLogin নিজেই Profile যাচাই করে।
+      // তাই একই সময়ে দ্বিতীয় Profile query চালানো হচ্ছে না।
     });
 
     return () => {
@@ -292,6 +321,46 @@ export default function App() {
     );
   }
 
+  // Forgot Password: ইমেইলে Reset Link পাঠানো
+  async function sendPasswordReset(event) {
+    event.preventDefault();
+
+    setResetRequestError("");
+    setResetRequestSuccess("");
+
+    const resetEmail = email.trim().toLowerCase();
+
+    if (!resetEmail) {
+      setResetRequestError("আপনার ইমেইল লিখুন।");
+      return;
+    }
+
+    try {
+      setResetRequestLoading(true);
+
+      const { error } = await supabase.auth.resetPasswordForEmail(
+        resetEmail,
+        {
+          redirectTo: `${window.location.origin}/`,
+        }
+      );
+
+      if (error) throw error;
+
+      setResetRequestSuccess(
+        "Password Reset Link আপনার ইমেইলে পাঠানো হয়েছে। Inbox ও Spam Folder দেখুন।"
+      );
+    } catch (error) {
+      console.error("Password recovery request error:", error);
+
+      setResetRequestError(
+        error.message || "Reset Email পাঠানো যায়নি। পরে আবার চেষ্টা করুন।"
+      );
+    } finally {
+      setResetRequestLoading(false);
+    }
+  }
+
   // Main Admin Login
   async function handleLogin(event) {
     event.preventDefault();
@@ -311,19 +380,44 @@ export default function App() {
         .eq("user_id", data.user.id)
         .maybeSingle();
 
-      if (profileError || profile?.role !== "main_admin") {
+      if (profileError) {
+        console.error("Profile loading error:", profileError);
+
         await supabase.auth.signOut();
         setLoggedIn(false);
-        setLoginError("এই অ্যাকাউন্টে Main Admin অনুমতি নেই।");
+
+        setLoginError(
+          "Profile যাচাই করা যায়নি: " + profileError.message
+        );
+        return;
+      }
+
+      if (!profile) {
+        await supabase.auth.signOut();
+        setLoggedIn(false);
+        setLoginError("এই User-এর জন্য Main Admin Profile পাওয়া যায়নি।");
+        return;
+      }
+
+      if (profile.role !== "main_admin") {
+        await supabase.auth.signOut();
+        setLoggedIn(false);
+        setLoginError(
+          "এই অ্যাকাউন্টে Main Admin অনুমতি নেই। পাওয়া Role: " +
+            profile.role
+        );
         return;
       }
 
       setLoggedIn(true);
       setActiveMenu("dashboard");
       setPassword("");
+      setLoginError("");
     } catch (error) {
       console.error("Login error:", error);
-      setLoginError("ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।");
+      setLoginError(
+        error.message || "ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।"
+      );
     }
   }
 
@@ -357,8 +451,17 @@ export default function App() {
         .eq("user_id", data.user.id)
         .maybeSingle();
 
-      if (profileError || profile?.role !== "main_admin") {
-        throw new Error("এই অ্যাকাউন্টে Main Admin অনুমতি পাওয়া যায়নি।");
+      if (profileError) {
+        throw new Error(
+          "পাসওয়ার্ড পরিবর্তন হয়েছে, কিন্তু Profile যাচাই করা যায়নি: " +
+            profileError.message
+        );
+      }
+
+      if (profile?.role !== "main_admin") {
+        throw new Error(
+          "পাসওয়ার্ড পরিবর্তন হয়েছে, কিন্তু এই অ্যাকাউন্টে Main Admin অনুমতি পাওয়া যায়নি।"
+        );
       }
 
       setRecoverySuccess("পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।");
@@ -388,6 +491,7 @@ export default function App() {
       setPassword("");
       setLoginError("");
       setRecoveryMode(false);
+      setForgotPasswordMode(false);
     } catch (error) {
       console.error("Logout error:", error);
       alert("Logout করা যায়নি। আবার চেষ্টা করুন।");
@@ -1011,47 +1115,113 @@ export default function App() {
             </div>
           ) : !loggedIn ? (
             <div className="admin-login-wrap">
-              <form className="admin-login" onSubmit={handleLogin}>
-                <div className="admin-logo">🩺 ডাক্তারসেবা</div>
-                <h2>Admin Login</h2>
-
-                <label>ইমেইল</label>
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="Admin Email"
-                />
-
-                <label>পাসওয়ার্ড</label>
-                <input
-                  type="password"
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Password"
-                />
-
-                {loginError && (
-                  <p className="admin-error">{loginError}</p>
-                )}
-
-                <button
-                  className="admin-primary-button"
-                  type="submit"
+              {forgotPasswordMode ? (
+                <form
+                  className="admin-login"
+                  onSubmit={sendPasswordReset}
                 >
-                  Login
-                </button>
+                  <div className="admin-logo">🩺 ডাক্তারসেবা</div>
+                  <h2>পাসওয়ার্ড রিসেট</h2>
 
-                <button
-                  type="button"
-                  className="admin-back-button"
-                  onClick={() => setAdminPage(false)}
-                >
-                  ওয়েবসাইটে ফিরে যান
-                </button>
-              </form>
+                  <label>ইমেইল</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Admin Email"
+                  />
+
+                  {resetRequestError && (
+                    <p className="admin-error">
+                      {resetRequestError}
+                    </p>
+                  )}
+
+                  {resetRequestSuccess && (
+                    <p className="admin-success">
+                      {resetRequestSuccess}
+                    </p>
+                  )}
+
+                  <button
+                    className="admin-primary-button"
+                    type="submit"
+                    disabled={resetRequestLoading}
+                  >
+                    {resetRequestLoading
+                      ? "অপেক্ষা করুন..."
+                      : "Reset Link পাঠান"}
+                  </button>
+
+                  <button
+                    type="button"
+                    className="admin-back-button"
+                    onClick={() => {
+                      setForgotPasswordMode(false);
+                      setResetRequestError("");
+                      setResetRequestSuccess("");
+                    }}
+                  >
+                    Login-এ ফিরে যান
+                  </button>
+                </form>
+              ) : (
+                <form className="admin-login" onSubmit={handleLogin}>
+                  <div className="admin-logo">🩺 ডাক্তারসেবা</div>
+                  <h2>Admin Login</h2>
+
+                  <label>ইমেইল</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Admin Email"
+                  />
+
+                  <label>পাসওয়ার্ড</label>
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                  />
+
+                  {loginError && (
+                    <p className="admin-error">{loginError}</p>
+                  )}
+
+                  <button
+                    className="admin-primary-button"
+                    type="submit"
+                  >
+                    Login
+                  </button>
+
+                  <button
+                    type="button"
+                    className="admin-back-button"
+                    onClick={() => {
+                      setForgotPasswordMode(true);
+                      setResetRequestError("");
+                      setResetRequestSuccess("");
+                      setLoginError("");
+                    }}
+                  >
+                    পাসওয়ার্ড ভুলে গেছেন?
+                  </button>
+
+                  <button
+                    type="button"
+                    className="admin-back-button"
+                    onClick={() => setAdminPage(false)}
+                  >
+                    ওয়েবসাইটে ফিরে যান
+                  </button>
+                </form>
+              )}
             </div>
           ) : (
             <div className="admin-layout">
