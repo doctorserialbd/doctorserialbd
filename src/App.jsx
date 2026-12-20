@@ -101,6 +101,8 @@ export default function App() {
 
   const [adminPage, setAdminPage] = useState(false);
   const [loggedIn, setLoggedIn] = useState(false);
+  const [adminRole, setAdminRole] = useState("");
+  const [adminHospitalId, setAdminHospitalId] = useState(null);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState("");
@@ -252,7 +254,7 @@ export default function App() {
 
       const { data: profile, error } = await supabase
         .from("profiles")
-        .select("role")
+        .select("role, hospital_id")
         .eq("user_id", user.id)
         .maybeSingle();
 
@@ -265,19 +267,26 @@ export default function App() {
         return;
       }
 
-      if (profile?.role !== "main_admin") {
+      if (
+        profile?.role !== "main_admin" &&
+        profile?.role !== "hospital_admin"
+      ) {
         await supabase.auth.signOut();
 
         if (mounted) {
           setLoggedIn(false);
-          setLoginError("এই অ্যাকাউন্টে Main Admin অনুমতি নেই।");
+          setAdminRole("");
+          setAdminHospitalId(null);
+          setLoginError("এই অ্যাকাউন্টে Admin অনুমতি নেই।");
         }
         return;
       }
 
+      setAdminRole(profile.role);
+      setAdminHospitalId(profile.hospital_id || null);
       setLoggedIn(true);
       setLoginError("");
-      loadData();
+      if (profile.role === "main_admin") loadData();
     }
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -304,6 +313,8 @@ export default function App() {
 
       if (event === "SIGNED_OUT") {
         setLoggedIn(false);
+        setAdminRole("");
+        setAdminHospitalId(null);
       }
     });
 
@@ -431,9 +442,14 @@ export default function App() {
     event.preventDefault();
     setLoginError("");
 
+    const loginValue = email.trim().toLowerCase();
+    const loginEmail = loginValue.includes("@")
+      ? loginValue
+      : `${loginValue}@accounts.doctorserialbd.org`;
+
     try {
       const { data, error } = await supabase.auth.signInWithPassword({
-        email: email.trim().toLowerCase(),
+        email: loginEmail,
         password,
       });
 
@@ -441,27 +457,33 @@ export default function App() {
 
       const { data: profile, error: profileError } = await supabase
         .from("profiles")
-        .select("role")
+        .select("role, hospital_id")
         .eq("user_id", data.user.id)
         .maybeSingle();
 
       if (profileError) throw profileError;
 
-      if (profile?.role !== "main_admin") {
+      if (
+        profile?.role !== "main_admin" &&
+        profile?.role !== "hospital_admin"
+      ) {
         await supabase.auth.signOut();
-        setLoggedIn(false);
-        setLoginError("এই অ্যাকাউন্টে Main Admin অনুমতি নেই।");
-        return;
+        throw new Error("এই অ্যাকাউন্টের Admin অনুমতি নেই।");
       }
 
+      setAdminRole(profile.role);
+      setAdminHospitalId(profile.hospital_id || null);
       setLoggedIn(true);
       setActiveMenu("dashboard");
       setPassword("");
       setLoginError("");
-      await loadData();
+
+      if (profile.role === "main_admin") {
+        await loadData();
+      }
     } catch (error) {
       console.error("Login error:", error);
-      setLoginError(error.message || "ইমেইল অথবা পাসওয়ার্ড সঠিক নয়।");
+      setLoginError("Username/ইমেইল অথবা Password সঠিক নয়।");
     }
   }
 
@@ -521,6 +543,8 @@ export default function App() {
     }
 
     setLoggedIn(false);
+    setAdminRole("");
+    setAdminHospitalId(null);
     setAdminPage(false);
     setActiveMenu("dashboard");
     setEmail("");
@@ -563,6 +587,33 @@ export default function App() {
       setAdminMessage("");
 
       if (editingHospitalId !== null) {
+        if (username && !/^[a-z0-9_.-]{3,60}$/.test(username)) {
+          throw new Error("Username সঠিক নয়।");
+        }
+
+        if (hospitalPassword && (hospitalPassword.length < 8 || hospitalPassword.length > 128)) {
+          throw new Error("Password ৮-১২৮ অক্ষরের হতে হবে।");
+        }
+
+        if (username || hospitalPassword) {
+          const { data, error } = await supabase.functions.invoke(
+            "create-hospital-admin",
+            {
+              body: {
+                action: "update",
+                hospitalId: editingHospitalId,
+                username,
+                password: hospitalPassword,
+              },
+            }
+          );
+
+          if (error) throw error;
+          if (!data?.success) {
+            throw new Error(data?.error || "Admin Account আপডেট হয়নি।");
+          }
+        }
+
         const { error } = await supabase
           .from("hospitals")
           .update({
@@ -574,7 +625,7 @@ export default function App() {
 
         if (error) throw error;
 
-        setAdminMessage("হাসপাতালের তথ্য আপডেট হয়েছে।");
+        setAdminMessage("হাসপাতাল ও Admin Account আপডেট হয়েছে।");
       } else {
         if (!/^[a-z0-9_.-]{3,60}$/.test(username)) {
           throw new Error("Username ৩-৬০ অক্ষরের হতে হবে।");
@@ -936,6 +987,26 @@ export default function App() {
     0
   );
 
+  // Hospital Admin-এর জন্য Main Admin dashboard দেখানো হয় না।
+  // হাসপাতালভিত্তিক doctor management চালু করার আগে সংশ্লিষ্ট RLS যাচাই প্রয়োজন।
+  if (adminPage && loggedIn && adminRole === "hospital_admin") {
+    return (
+      <div className="app">
+        <div className="admin-login-wrap">
+          <div className="admin-login">
+            <div className="admin-logo">🩺 ডাক্তারসেবা</div>
+            <h2>Hospital Admin</h2>
+            <p>আপনার অ্যাকাউন্টে সফলভাবে Login হয়েছে।</p>
+            <p>হাসপাতালভিত্তিক ডাক্তার ব্যবস্থাপনা এখনো চালু করা হয়নি।</p>
+            <button className="admin-primary-button" onClick={logout}>
+              Logout
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="app">
       {!adminPage ? (
@@ -1228,13 +1299,14 @@ export default function App() {
                   <div className="admin-logo">🩺 ডাক্তারসেবা</div>
                   <h2>Admin Login</h2>
 
-                  <label>ইমেইল</label>
+                  <label>ইমেইল অথবা Username</label>
                   <input
-                    type="email"
+                    type="text"
                     required
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Admin Email"
+                    placeholder="Email অথবা Hospital Username"
+                    autoComplete="username"
                   />
 
                   <label>পাসওয়ার্ড</label>
@@ -1397,34 +1469,38 @@ export default function App() {
                           />
                         </label>
 
-                        {editingHospitalId === null && (
-                          <>
-                            <label>
-                              Hospital Admin Username
-                              <input
-                                required
-                                value={hospitalUsername}
-                                onChange={(e) => setHospitalUsername(e.target.value)}
-                                placeholder="hospital_admin"
-                                autoComplete="username"
-                              />
-                            </label>
+                        <label>
+                          Hospital Admin Username
+                          <input
+                            required={editingHospitalId === null}
+                            value={hospitalUsername}
+                            onChange={(e) => setHospitalUsername(e.target.value)}
+                            placeholder={
+                              editingHospitalId === null
+                                ? "hospital_admin"
+                                : "নতুন Username (পরিবর্তন করতে চাইলে)"
+                            }
+                            autoComplete="username"
+                          />
+                        </label>
 
-                            <label>
-                              Hospital Admin Password
-                              <input
-                                required
-                                type="password"
-                                minLength={8}
-                                maxLength={128}
-                                value={hospitalPassword}
-                                onChange={(e) => setHospitalPassword(e.target.value)}
-                                placeholder="কমপক্ষে ৮ অক্ষর"
-                                autoComplete="new-password"
-                              />
-                            </label>
-                          </>
-                        )}
+                        <label>
+                          Hospital Admin Password
+                          <input
+                            required={editingHospitalId === null}
+                            type="password"
+                            minLength={8}
+                            maxLength={128}
+                            value={hospitalPassword}
+                            onChange={(e) => setHospitalPassword(e.target.value)}
+                            placeholder={
+                              editingHospitalId === null
+                                ? "নতুন Password"
+                                : "নতুন Password (পরিবর্তন করতে চাইলে)"
+                            }
+                            autoComplete="new-password"
+                          />
+                        </label>
                       </div>
 
                       <div className="admin-form-actions">
@@ -1455,10 +1531,6 @@ export default function App() {
                         </button>
                       </div>
 
-                      <p className="demo-note">
-                        Username ৩-৬০ অক্ষরের এবং Password ৮-১২৮ অক্ষরের
-                        হতে হবে। Username নিরাপত্তার কারণে তালিকায় দেখানো হয় না।
-                      </p>
                     </form>
                   </div>
                 )}
