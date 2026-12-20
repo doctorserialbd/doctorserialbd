@@ -1,4 +1,3 @@
-
 import { useEffect, useState } from "react";
 import "./App.css";
 import { supabase } from "./supabase";
@@ -28,7 +27,6 @@ async function compressImage(file) {
 
     reader.onload = () => {
       const image = new Image();
-
       image.onerror = () => reject(new Error("ছবিটি খোলা যায়নি।"));
 
       image.onload = () => {
@@ -43,6 +41,12 @@ async function compressImage(file) {
         canvas.height = Math.max(1, Math.round(image.height * scale));
 
         const context = canvas.getContext("2d");
+
+        if (!context) {
+          reject(new Error("ছবি প্রসেস করা যায়নি।"));
+          return;
+        }
+
         context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
         canvas.toBlob(
@@ -51,6 +55,7 @@ async function compressImage(file) {
               reject(new Error("ছবি কমপ্রেস করা যায়নি।"));
               return;
             }
+
             resolve(blob);
           },
           "image/jpeg",
@@ -71,7 +76,7 @@ function DoctorPhoto({ doctor, className = "doctor-image" }) {
       {doctor.photo ? (
         <img
           src={doctor.photo}
-          alt={doctor.name}
+          alt={doctor.name || "ডাক্তারের ছবি"}
           className="doctor-photo-full"
         />
       ) : (
@@ -84,7 +89,6 @@ function DoctorPhoto({ doctor, className = "doctor-image" }) {
 export default function App() {
   const [doctors, setDoctors] = useState([]);
   const [hospitals, setHospitals] = useState([]);
-
   const [dataLoading, setDataLoading] = useState(true);
   const [dataError, setDataError] = useState("");
 
@@ -130,17 +134,17 @@ export default function App() {
 
   const [hospitalForm, setHospitalForm] = useState(emptyHospital);
   const [editingHospitalId, setEditingHospitalId] = useState(null);
-
   const [hospitalUsername, setHospitalUsername] = useState("");
   const [hospitalPassword, setHospitalPassword] = useState("");
   const [hospitalSaving, setHospitalSaving] = useState(false);
 
   const [scheduleHospitalName, setScheduleHospitalName] = useState("");
+  const [scheduleChamber, setScheduleChamber] = useState("");
   const [scheduleFee, setScheduleFee] = useState("");
   const [scheduleDays, setScheduleDays] = useState("");
   const [scheduleTimes, setScheduleTimes] = useState("");
 
-  // Supabase থেকে হাসপাতাল, ডাক্তার ও শিডিউল লোড
+  // Public website-এর জন্য সব হাসপাতাল ও ডাক্তার লোড করে।
   async function loadData() {
     setDataLoading(true);
     setDataError("");
@@ -199,9 +203,7 @@ export default function App() {
               days: Array.isArray(schedule.days)
                 ? schedule.days.join(", ")
                 : "",
-              times: Array.isArray(schedule.times)
-                ? schedule.times
-                : [],
+              times: Array.isArray(schedule.times) ? schedule.times : [],
             };
           })
           .filter(Boolean);
@@ -228,27 +230,117 @@ export default function App() {
 
       setDoctors(doctorsWithSchedules);
     } catch (error) {
-      console.error("Data loading error:", error);
+      console.error("Public data loading error:", error);
+      setDataError(error.message || "Supabase থেকে তথ্য লোড করা যায়নি।");
+    } finally {
+      setDataLoading(false);
+    }
+  }
+
+  // Hospital Admin শুধু নিজের hospital_id-এর ডাক্তার ও শিডিউল পাবে।
+  async function loadHospitalAdminData(hospitalId) {
+    if (!hospitalId) {
       setDataError(
-        error.message || "Supabase থেকে তথ্য লোড করা যায়নি।"
+        "এই Hospital Admin অ্যাকাউন্টের সঙ্গে কোনো হাসপাতাল যুক্ত নেই।"
+      );
+      setDoctors([]);
+      setHospitals([]);
+      return;
+    }
+
+    setDataLoading(true);
+    setDataError("");
+
+    try {
+      const [hospitalResult, doctorResult, scheduleResult] =
+        await Promise.all([
+          supabase
+            .from("hospitals")
+            .select("id,name,english_name,whatsapp")
+            .eq("id", hospitalId)
+            .maybeSingle(),
+
+          supabase
+            .from("doctors")
+            .select(
+              "id,name,english_name,degree,specialty,photo_url,hospital_id"
+            )
+            .eq("hospital_id", hospitalId)
+            .order("name"),
+
+          supabase
+            .from("doctor_schedules")
+            .select("id,doctor_id,hospital_id,chamber,fee,days,times")
+            .eq("hospital_id", hospitalId),
+        ]);
+
+      if (hospitalResult.error) throw hospitalResult.error;
+      if (doctorResult.error) throw doctorResult.error;
+      if (scheduleResult.error) throw scheduleResult.error;
+
+      if (!hospitalResult.data) {
+        throw new Error("আপনার সঙ্গে যুক্ত হাসপাতালটি পাওয়া যায়নি।");
+      }
+
+      const hospital = {
+        id: hospitalResult.data.id,
+        name: hospitalResult.data.name,
+        englishName: hospitalResult.data.english_name || "",
+        whatsapp: hospitalResult.data.whatsapp || "",
+      };
+
+      const schedulesByDoctor = new Map();
+
+      (scheduleResult.data || []).forEach((schedule) => {
+        const existing = schedulesByDoctor.get(schedule.doctor_id) || [];
+
+        existing.push({
+          ...hospital,
+          scheduleId: schedule.id,
+          chamber: schedule.chamber || "",
+          fee: Number(schedule.fee || 0),
+          days: Array.isArray(schedule.days)
+            ? schedule.days.join(", ")
+            : "",
+          times: Array.isArray(schedule.times) ? schedule.times : [],
+        });
+
+        schedulesByDoctor.set(schedule.doctor_id, existing);
+      });
+
+      const ownDoctors = (doctorResult.data || []).map((doctor) => ({
+        id: doctor.id,
+        name: doctor.name || "",
+        englishName: doctor.english_name || "",
+        degree: doctor.degree || "",
+        specialty: doctor.specialty || "",
+        photo: doctor.photo_url || "",
+        hospitals: schedulesByDoctor.get(doctor.id) || [],
+      }));
+
+      setHospitals([hospital]);
+      setDoctors(ownDoctors);
+    } catch (error) {
+      console.error("Hospital Admin data loading error:", error);
+      setDataError(
+        error.message || "আপনার হাসপাতালের তথ্য লোড করা যায়নি।"
       );
     } finally {
       setDataLoading(false);
     }
   }
 
-  // প্রথমবার ওয়েবসাইট খোলার সময় তথ্য লোড
-  useEffect(() => {
-    loadData();
-  }, []);
-
-  // Supabase session ও Main Admin যাচাই
+  // আগে থেকে Login করা থাকলে role ও hospital_id যাচাই করে।
   useEffect(() => {
     let mounted = true;
 
     async function checkUser(user) {
       if (!user) {
-        if (mounted) setLoggedIn(false);
+        if (mounted) {
+          setLoggedIn(false);
+          setAdminRole("");
+          setAdminHospitalId(null);
+        }
         return;
       }
 
@@ -279,6 +371,15 @@ export default function App() {
           setAdminHospitalId(null);
           setLoginError("এই অ্যাকাউন্টে Admin অনুমতি নেই।");
         }
+
+        return;
+      }
+
+      if (profile.role === "hospital_admin" && !profile.hospital_id) {
+        setLoginError(
+          "এই Hospital Admin অ্যাকাউন্টের সঙ্গে হাসপাতাল যুক্ত নেই।"
+        );
+        setLoggedIn(false);
         return;
       }
 
@@ -286,7 +387,8 @@ export default function App() {
       setAdminHospitalId(profile.hospital_id || null);
       setLoggedIn(true);
       setLoginError("");
-      if (profile.role === "main_admin") loadData();
+
+      await loadData();
     }
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -295,7 +397,13 @@ export default function App() {
         return;
       }
 
-      if (mounted) checkUser(data.session?.user);
+      if (!mounted) return;
+
+      if (data.session?.user) {
+        checkUser(data.session.user);
+      } else {
+        loadData();
+      }
     });
 
     const {
@@ -345,6 +453,10 @@ export default function App() {
 
   const currentHospital = bookingDoctor?.hospitals?.find(
     (item) => item.id === selectedHospital
+  );
+
+  const adminHospital = hospitals.find(
+    (item) => item.id === adminHospitalId
   );
 
   function openBooking(doctor) {
@@ -422,7 +534,9 @@ export default function App() {
 
       const { error } = await supabase.auth.resetPasswordForEmail(
         resetEmail,
-        { redirectTo: `${window.location.origin}/` }
+        {
+          redirectTo: `${window.location.origin}/`,
+        }
       );
 
       if (error) throw error;
@@ -432,7 +546,9 @@ export default function App() {
       );
     } catch (error) {
       console.error("Password reset request error:", error);
-      setResetRequestError(error.message || "Reset Email পাঠানো যায়নি।");
+      setResetRequestError(
+        error.message || "Reset Email পাঠানো যায়নি।"
+      );
     } finally {
       setResetRequestLoading(false);
     }
@@ -443,6 +559,7 @@ export default function App() {
     setLoginError("");
 
     const loginValue = email.trim().toLowerCase();
+
     const loginEmail = loginValue.includes("@")
       ? loginValue
       : `${loginValue}@accounts.doctorserialbd.org`;
@@ -471,15 +588,26 @@ export default function App() {
         throw new Error("এই অ্যাকাউন্টের Admin অনুমতি নেই।");
       }
 
+      if (profile.role === "hospital_admin" && !profile.hospital_id) {
+        await supabase.auth.signOut();
+
+        throw new Error(
+          "এই Hospital Admin অ্যাকাউন্টের সঙ্গে হাসপাতাল যুক্ত নেই।"
+        );
+      }
+
       setAdminRole(profile.role);
       setAdminHospitalId(profile.hospital_id || null);
       setLoggedIn(true);
+      setAdminPage(true);
       setActiveMenu("dashboard");
       setPassword("");
       setLoginError("");
 
       if (profile.role === "main_admin") {
         await loadData();
+      } else {
+        await loadHospitalAdminData(profile.hospital_id);
       }
     } catch (error) {
       console.error("Login error:", error);
@@ -511,14 +639,23 @@ export default function App() {
 
       const { data: profile, error: profileError } = await supabase
         .from("profiles")
-        .select("role")
+        .select("role, hospital_id")
         .eq("user_id", data.user.id)
         .maybeSingle();
 
       if (profileError) throw profileError;
 
-      if (profile?.role !== "main_admin") {
-        throw new Error("এই অ্যাকাউন্টে Main Admin অনুমতি পাওয়া যায়নি।");
+      if (
+        profile?.role !== "main_admin" &&
+        profile?.role !== "hospital_admin"
+      ) {
+        throw new Error("এই অ্যাকাউন্টে Admin অনুমতি পাওয়া যায়নি।");
+      }
+
+      if (profile.role === "hospital_admin" && !profile.hospital_id) {
+        throw new Error(
+          "এই Hospital Admin অ্যাকাউন্টের সঙ্গে হাসপাতাল যুক্ত নেই।"
+        );
       }
 
       setRecoverySuccess("পাসওয়ার্ড সফলভাবে পরিবর্তন হয়েছে।");
@@ -526,11 +663,21 @@ export default function App() {
       setConfirmNewPassword("");
       setRecoveryMode(false);
       setLoggedIn(true);
+      setAdminPage(true);
+      setAdminRole(profile.role);
+      setAdminHospitalId(profile.hospital_id || null);
       setActiveMenu("dashboard");
-      await loadData();
+
+      if (profile.role === "main_admin") {
+        await loadData();
+      } else {
+        await loadHospitalAdminData(profile.hospital_id);
+      }
     } catch (error) {
       console.error("Password reset error:", error);
-      setRecoveryError(error.message || "পাসওয়ার্ড পরিবর্তন করা যায়নি।");
+      setRecoveryError(
+        error.message || "পাসওয়ার্ড পরিবর্তন করা যায়নি।"
+      );
     }
   }
 
@@ -552,15 +699,23 @@ export default function App() {
     setLoginError("");
     setRecoveryMode(false);
     setForgotPasswordMode(false);
+
+    await loadData();
   }
 
   function handleHospitalChange(event) {
     const { name, value } = event.target;
-    setHospitalForm((prev) => ({ ...prev, [name]: value }));
+
+    setHospitalForm((prev) => ({
+      ...prev,
+      [name]: value,
+    }));
   }
 
+  // Main Admin-এর Hospital এবং Hospital Admin account তৈরি/আপডেট।
   async function saveHospital(event) {
     event.preventDefault();
+
     if (hospitalSaving) return;
 
     const name = hospitalForm.name.trim();
@@ -591,7 +746,11 @@ export default function App() {
           throw new Error("Username সঠিক নয়।");
         }
 
-        if (hospitalPassword && (hospitalPassword.length < 8 || hospitalPassword.length > 128)) {
+        if (
+          hospitalPassword &&
+          (hospitalPassword.length < 8 ||
+            hospitalPassword.length > 128)
+        ) {
           throw new Error("Password ৮-১২৮ অক্ষরের হতে হবে।");
         }
 
@@ -609,8 +768,11 @@ export default function App() {
           );
 
           if (error) throw error;
+
           if (!data?.success) {
-            throw new Error(data?.error || "Admin Account আপডেট হয়নি।");
+            throw new Error(
+              data?.error || "Admin Account আপডেট হয়নি।"
+            );
           }
         }
 
@@ -631,7 +793,10 @@ export default function App() {
           throw new Error("Username ৩-৬০ অক্ষরের হতে হবে।");
         }
 
-        if (hospitalPassword.length < 8 || hospitalPassword.length > 128) {
+        if (
+          hospitalPassword.length < 8 ||
+          hospitalPassword.length > 128
+        ) {
           throw new Error("Password ৮-১২৮ অক্ষরের হতে হবে।");
         }
 
@@ -649,10 +814,10 @@ export default function App() {
         if (error) throw error;
 
         if (!data?.success || !data?.hospital?.id) {
-          throw new Error(data?.error || "Hospital Admin তৈরি করা যায়নি।");
+          throw new Error(
+            data?.error || "Hospital Admin তৈরি করা যায়নি।"
+          );
         }
-
-        const hospitalId = data.hospital.id;
 
         const { error: updateError } = await supabase
           .from("hospitals")
@@ -660,7 +825,7 @@ export default function App() {
             english_name: hospitalForm.englishName.trim() || null,
             whatsapp: hospitalForm.whatsapp.trim() || null,
           })
-          .eq("id", hospitalId);
+          .eq("id", data.hospital.id);
 
         if (updateError) {
           throw new Error(
@@ -669,7 +834,9 @@ export default function App() {
           );
         }
 
-        setAdminMessage("হাসপাতাল ও Hospital Admin Account সফলভাবে তৈরি হয়েছে।");
+        setAdminMessage(
+          "হাসপাতাল ও Hospital Admin Account সফলভাবে তৈরি হয়েছে।"
+        );
       }
 
       setHospitalForm(emptyHospital);
@@ -677,10 +844,13 @@ export default function App() {
       setHospitalPassword("");
       setEditingHospitalId(null);
       setActiveMenu("hospitalList");
+
       await loadData();
     } catch (error) {
       console.error("Hospital save error:", error);
-      setAdminMessage(error.message || "হাসপাতালের তথ্য সংরক্ষণ করা যায়নি।");
+      setAdminMessage(
+        error.message || "হাসপাতালের তথ্য সংরক্ষণ করা যায়নি।"
+      );
     } finally {
       setHospitalSaving(false);
     }
@@ -708,45 +878,75 @@ export default function App() {
 
   function handleDoctorChange(event) {
     const { name, value } = event.target;
-    setDoctorForm((prev) => ({ ...prev, [name]: value }));
+
+    setDoctorForm((prev) => ({
+      ...prev,
+      [name]: value,
+    }));
   }
 
   function addSchedule() {
-    if (!scheduleHospitalName) {
+    const chosenHospitalId =
+      adminRole === "hospital_admin"
+        ? adminHospitalId
+        : scheduleHospitalName;
+
+    if (!chosenHospitalId) {
       alert("হাসপাতাল নির্বাচন করুন।");
       return;
     }
 
-    if (
-      doctorSchedules.some((item) => item.id === scheduleHospitalName)
-    ) {
-      alert("এই হাসপাতালটি ইতিমধ্যে যুক্ত করা হয়েছে।");
+    const hospital = hospitals.find(
+      (item) => item.id === chosenHospitalId
+    );
+
+    if (!hospital) {
+      alert("হাসপাতালের তথ্য পাওয়া যায়নি। আবার Dashboard লোড করুন।");
       return;
     }
 
-    const hospital = hospitals.find(
-      (item) => item.id === scheduleHospitalName
-    );
+    const newSchedule = {
+      id: hospital.id,
+      name: hospital.name,
+      englishName: hospital.englishName || "",
+      whatsapp: hospital.whatsapp || "",
+      chamber: scheduleChamber.trim(),
+      fee: Number(scheduleFee) || 0,
+      days: scheduleDays,
+      times: scheduleTimes
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean),
+    };
 
-    if (!hospital) return;
+    if (adminRole === "hospital_admin") {
+      setDoctorSchedules((prev) => {
+        const existing = prev.find(
+          (item) => item.id === adminHospitalId
+        );
 
-    setDoctorSchedules((prev) => [
-      ...prev,
-      {
-        id: hospital.id,
-        name: hospital.name,
-        englishName: hospital.englishName || "",
-        whatsapp: hospital.whatsapp || "",
-        fee: Number(scheduleFee) || 0,
-        days: scheduleDays,
-        times: scheduleTimes
-          .split(",")
-          .map((item) => item.trim())
-          .filter(Boolean),
-      },
-    ]);
+        return [
+          {
+            ...newSchedule,
+            scheduleId: existing?.scheduleId || null,
+          },
+        ];
+      });
+    } else {
+      if (
+        doctorSchedules.some(
+          (item) => item.id === chosenHospitalId
+        )
+      ) {
+        alert("এই হাসপাতালটি ইতিমধ্যে যুক্ত করা হয়েছে।");
+        return;
+      }
+
+      setDoctorSchedules((prev) => [...prev, newSchedule]);
+    }
 
     setScheduleHospitalName("");
+    setScheduleChamber("");
     setScheduleFee("");
     setScheduleDays("");
     setScheduleTimes("");
@@ -759,6 +959,7 @@ export default function App() {
     setDoctorSchedules([]);
     setEditingId(null);
     setScheduleHospitalName("");
+    setScheduleChamber("");
     setScheduleFee("");
     setScheduleDays("");
     setScheduleTimes("");
@@ -766,6 +967,7 @@ export default function App() {
 
   async function handleDoctorPhoto(event) {
     const file = event.target.files?.[0];
+
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
@@ -776,6 +978,7 @@ export default function App() {
 
     try {
       const blob = await compressImage(file);
+
       setDoctorPhotoBlob(blob);
       setDoctorPhoto(URL.createObjectURL(blob));
     } catch (error) {
@@ -784,7 +987,9 @@ export default function App() {
   }
 
   async function uploadDoctorPhoto(doctorId) {
-    if (!doctorPhotoBlob) return doctorPhoto || null;
+    if (!doctorPhotoBlob) {
+      return doctorPhoto || null;
+    }
 
     const path = `${doctorId}/${crypto.randomUUID()}.jpg`;
 
@@ -806,6 +1011,7 @@ export default function App() {
 
   async function saveDoctor(event) {
     event.preventDefault();
+
     if (doctorSaving) return;
 
     if (!doctorForm.name.trim()) {
@@ -819,40 +1025,72 @@ export default function App() {
     }
 
     if (doctorSchedules.length === 0) {
-      alert("কমপক্ষে একটি হাসপাতাল যুক্ত করুন।");
+      alert("কমপক্ষে একটি হাসপাতাল ও শিডিউল যুক্ত করুন।");
+      return;
+    }
+
+    if (
+      adminRole === "hospital_admin" &&
+      (!adminHospitalId ||
+        doctorSchedules.length !== 1 ||
+        doctorSchedules[0].id !== adminHospitalId)
+    ) {
+      alert(
+        "আপনি শুধু নিজের হাসপাতালের একটি শিডিউল সংরক্ষণ করতে পারবেন।"
+      );
+      return;
+    }
+
+    if (adminRole === "hospital_admin" && doctorPhotoBlob) {
+      alert(
+        "Hospital Admin-এর জন্য ছবি আপলোড এখনো চালু করা হয়নি।"
+      );
       return;
     }
 
     setDoctorSaving(true);
     setAdminMessage("");
 
-    let uploadedPhotoUrl = null;
-
     try {
       const doctorId = editingId || crypto.randomUUID();
 
-      uploadedPhotoUrl = await uploadDoctorPhoto(doctorId);
+      const uploadedPhotoUrl =
+        adminRole === "main_admin"
+          ? await uploadDoctorPhoto(doctorId)
+          : doctorPhoto || null;
 
       const doctorPayload = {
         name: doctorForm.name.trim(),
         english_name: doctorForm.englishName.trim() || null,
         degree: doctorForm.degree.trim() || null,
         specialty: doctorForm.specialty.trim(),
-        hospital_id: null,
         chamber: null,
         schedule: null,
         photo_url: uploadedPhotoUrl || null,
       };
 
+      if (adminRole === "hospital_admin") {
+        doctorPayload.hospital_id = adminHospitalId;
+      } else if (!editingId) {
+        doctorPayload.hospital_id = null;
+      }
+
       let doctorResult;
 
       if (editingId) {
-        doctorResult = await supabase
+        let updateQuery = supabase
           .from("doctors")
           .update(doctorPayload)
-          .eq("id", doctorId)
-          .select("id")
-          .single();
+          .eq("id", doctorId);
+
+        if (adminRole === "hospital_admin") {
+          updateQuery = updateQuery.eq(
+            "hospital_id",
+            adminHospitalId
+          );
+        }
+
+        doctorResult = await updateQuery.select("id").single();
       } else {
         doctorResult = await supabase
           .from("doctors")
@@ -866,43 +1104,77 @@ export default function App() {
 
       if (doctorResult.error) throw doctorResult.error;
 
-      const newScheduleRows = doctorSchedules.map((schedule) => ({
-        doctor_id: doctorId,
-        hospital_id: schedule.id,
-        chamber: schedule.chamber || null,
-        fee: Number(schedule.fee) || 0,
-        days: (schedule.days || "")
-          .split(",")
-          .map((day) => day.trim())
-          .filter(Boolean),
-        times: schedule.times || [],
-      }));
+      if (adminRole === "hospital_admin") {
+        const schedule = doctorSchedules[0];
 
-      // আগে নতুন শিডিউল যোগ করা হচ্ছে।
-      // সফল না হলে পুরোনো শিডিউল মুছে ফেলা হবে না।
-      const { error: insertScheduleError } = await supabase
-        .from("doctor_schedules")
-        .insert(newScheduleRows);
+        const schedulePayload = {
+          doctor_id: doctorId,
+          hospital_id: adminHospitalId,
+          chamber: schedule.chamber || null,
+          fee: Number(schedule.fee) || 0,
+          days: (schedule.days || "")
+            .split(",")
+            .map((day) => day.trim())
+            .filter(Boolean),
+          times: schedule.times || [],
+        };
 
-      if (insertScheduleError) throw insertScheduleError;
+        let scheduleResult;
 
-      if (editingId) {
-        const oldScheduleIds = doctors
-          .find((doctor) => doctor.id === editingId)
-          ?.hospitals?.map((item) => item.scheduleId)
-          .filter(Boolean) || [];
-
-        if (oldScheduleIds.length > 0) {
-          const { error: deleteOldError } = await supabase
+        if (editingId && schedule.scheduleId) {
+          scheduleResult = await supabase
             .from("doctor_schedules")
-            .delete()
-            .in("id", oldScheduleIds);
+            .update(schedulePayload)
+            .eq("id", schedule.scheduleId)
+            .eq("doctor_id", doctorId)
+            .eq("hospital_id", adminHospitalId);
+        } else {
+          scheduleResult = await supabase
+            .from("doctor_schedules")
+            .insert(schedulePayload);
+        }
 
-          if (deleteOldError) {
-            throw new Error(
-              "নতুন শিডিউল যোগ হয়েছে, কিন্তু পুরোনো শিডিউল মুছতে সমস্যা হয়েছে: " +
-                deleteOldError.message
-            );
+        if (scheduleResult.error) throw scheduleResult.error;
+      } else {
+        const newScheduleRows = doctorSchedules.map(
+          (schedule) => ({
+            doctor_id: doctorId,
+            hospital_id: schedule.id,
+            chamber: schedule.chamber || null,
+            fee: Number(schedule.fee) || 0,
+            days: (schedule.days || "")
+              .split(",")
+              .map((day) => day.trim())
+              .filter(Boolean),
+            times: schedule.times || [],
+          })
+        );
+
+        const { error: insertScheduleError } = await supabase
+          .from("doctor_schedules")
+          .insert(newScheduleRows);
+
+        if (insertScheduleError) throw insertScheduleError;
+
+        if (editingId) {
+          const oldScheduleIds =
+            doctors
+              .find((doctor) => doctor.id === editingId)
+              ?.hospitals?.map((item) => item.scheduleId)
+              .filter(Boolean) || [];
+
+          if (oldScheduleIds.length > 0) {
+            const { error: deleteOldError } = await supabase
+              .from("doctor_schedules")
+              .delete()
+              .in("id", oldScheduleIds);
+
+            if (deleteOldError) {
+              throw new Error(
+                "নতুন শিডিউল যোগ হয়েছে, কিন্তু পুরোনো শিডিউল মুছতে সমস্যা হয়েছে: " +
+                  deleteOldError.message
+              );
+            }
           }
         }
       }
@@ -915,10 +1187,17 @@ export default function App() {
 
       resetDoctorForm();
       setActiveMenu("doctorList");
-      await loadData();
+
+      if (adminRole === "hospital_admin") {
+        await loadHospitalAdminData(adminHospitalId);
+      } else {
+        await loadData();
+      }
     } catch (error) {
       console.error("Doctor save error:", error);
-      setAdminMessage(error.message || "ডাক্তারের তথ্য সংরক্ষণ করা যায়নি।");
+      setAdminMessage(
+        error.message || "ডাক্তারের তথ্য সংরক্ষণ করা যায়নি।"
+      );
     } finally {
       setDoctorSaving(false);
     }
@@ -935,11 +1214,27 @@ export default function App() {
     setDoctorPhoto(doctor.photo || "");
     setDoctorPhotoBlob(null);
 
-    setDoctorSchedules(
-      (doctor.hospitals || []).map((item) => ({
-        ...item,
-        times: Array.isArray(item.times) ? item.times : [],
-      }))
+    const doctorHospitalSchedules = (
+      doctor.hospitals || []
+    ).map((item) => ({
+      ...item,
+      times: Array.isArray(item.times) ? item.times : [],
+    }));
+
+    setDoctorSchedules(doctorHospitalSchedules);
+
+    const firstSchedule = doctorHospitalSchedules[0];
+
+    setScheduleHospitalName(firstSchedule?.id || "");
+    setScheduleChamber(firstSchedule?.chamber || "");
+    setScheduleFee(
+      firstSchedule?.fee !== undefined
+        ? String(firstSchedule.fee)
+        : ""
+    );
+    setScheduleDays(firstSchedule?.days || "");
+    setScheduleTimes(
+      (firstSchedule?.times || []).join(", ")
     );
 
     setEditingId(doctor.id);
@@ -948,23 +1243,75 @@ export default function App() {
   }
 
   async function deleteDoctor(id) {
-    if (!window.confirm("এই ডাক্তারকে Supabase থেকে মুছে ফেলতে চান?")) {
+    if (
+      !window.confirm(
+        "এই ডাক্তারকে Supabase থেকে মুছে ফেলতে চান?"
+      )
+    ) {
       return;
     }
 
     try {
-      const { error } = await supabase
-        .from("doctors")
-        .delete()
-        .eq("id", id);
+      if (adminRole === "hospital_admin") {
+        if (!adminHospitalId) {
+          throw new Error("আপনার হাসপাতালের ID পাওয়া যায়নি।");
+        }
 
-      if (error) throw error;
+        const {
+          data: otherSchedules,
+          error: otherScheduleError,
+        } = await supabase
+          .from("doctor_schedules")
+          .select("id")
+          .eq("doctor_id", id)
+          .neq("hospital_id", adminHospitalId);
+
+        if (otherScheduleError) throw otherScheduleError;
+
+        if ((otherSchedules || []).length > 0) {
+          throw new Error(
+            "এই ডাক্তার অন্য হাসপাতালেও যুক্ত আছেন। অন্য হাসপাতালের শিডিউল অক্ষত রাখতে Main Admin-এর মাধ্যমে Delete করুন।"
+          );
+        }
+
+        const { error: scheduleDeleteError } = await supabase
+          .from("doctor_schedules")
+          .delete()
+          .eq("doctor_id", id)
+          .eq("hospital_id", adminHospitalId);
+
+        if (scheduleDeleteError) {
+          throw scheduleDeleteError;
+        }
+
+        const { error: doctorDeleteError } = await supabase
+          .from("doctors")
+          .delete()
+          .eq("id", id)
+          .eq("hospital_id", adminHospitalId);
+
+        if (doctorDeleteError) throw doctorDeleteError;
+      } else {
+        const { error } = await supabase
+          .from("doctors")
+          .delete()
+          .eq("id", id);
+
+        if (error) throw error;
+      }
 
       setAdminMessage("ডাক্তারের তথ্য মুছে ফেলা হয়েছে।");
-      await loadData();
+
+      if (adminRole === "hospital_admin") {
+        await loadHospitalAdminData(adminHospitalId);
+      } else {
+        await loadData();
+      }
     } catch (error) {
       console.error("Doctor delete error:", error);
-      setAdminMessage(error.message || "ডাক্তার মুছে ফেলা যায়নি।");
+      setAdminMessage(
+        error.message || "ডাক্তার মুছে ফেলা যায়নি।"
+      );
     }
   }
 
@@ -972,7 +1319,9 @@ export default function App() {
     setActiveMenu(menu);
     setAdminMessage("");
 
-    if (menu === "doctorAdd") resetDoctorForm();
+    if (menu === "doctorAdd") {
+      resetDoctorForm();
+    }
 
     if (menu === "hospitalAdd") {
       setHospitalForm(emptyHospital);
@@ -982,30 +1331,40 @@ export default function App() {
     }
   }
 
+  async function openAdminPage() {
+    setAdminPage(true);
+    setAdminMessage("");
+
+    if (loggedIn && adminRole === "hospital_admin") {
+      await loadHospitalAdminData(adminHospitalId);
+    } else if (loggedIn && adminRole === "main_admin") {
+      await loadData();
+    }
+  }
+
+  async function showPublicWebsite() {
+    setAdminPage(false);
+    await loadData();
+  }
+
   const totalSchedules = doctors.reduce(
-    (total, doctor) => total + (doctor.hospitals || []).length,
+    (total, doctor) =>
+      total + (doctor.hospitals || []).length,
     0
   );
 
-  // Hospital Admin-এর জন্য Main Admin dashboard দেখানো হয় না।
-  // হাসপাতালভিত্তিক doctor management চালু করার আগে সংশ্লিষ্ট RLS যাচাই প্রয়োজন।
-  if (adminPage && loggedIn && adminRole === "hospital_admin") {
-    return (
-      <div className="app">
-        <div className="admin-login-wrap">
-          <div className="admin-login">
-            <div className="admin-logo">🩺 ডাক্তারসেবা</div>
-            <h2>Hospital Admin</h2>
-            <p>আপনার অ্যাকাউন্টে সফলভাবে Login হয়েছে।</p>
-            <p>হাসপাতালভিত্তিক ডাক্তার ব্যবস্থাপনা এখনো চালু করা হয়নি।</p>
-            <button className="admin-primary-button" onClick={logout}>
-              Logout
-            </button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const isHospitalAdmin = adminRole === "hospital_admin";
+
+  const pageTitle =
+    activeMenu === "dashboard"
+      ? "Dashboard"
+      : activeMenu === "hospitalAdd"
+      ? "হাসপাতাল যোগ / সম্পাদনা"
+      : activeMenu === "hospitalList"
+      ? "হাসপাতালের তালিকা"
+      : activeMenu === "doctorAdd"
+      ? "ডাক্তার যোগ / সম্পাদনা"
+      : "ডাক্তারের তালিকা";
 
   return (
     <div className="app">
@@ -1022,10 +1381,7 @@ export default function App() {
 
               <button
                 className="admin-open-button"
-                onClick={() => {
-                  setAdminPage(true);
-                  setAdminMessage("");
-                }}
+                onClick={openAdminPage}
               >
                 Admin
               </button>
@@ -1068,7 +1424,9 @@ export default function App() {
             ) : dataError ? (
               <div>
                 <p className="admin-error">{dataError}</p>
-                <button onClick={loadData}>আবার চেষ্টা করুন</button>
+                <button onClick={loadData}>
+                  আবার চেষ্টা করুন
+                </button>
               </div>
             ) : filteredDoctors.length === 0 ? (
               <p className="no-doctor">
@@ -1082,7 +1440,11 @@ export default function App() {
 
                     <div>
                       <h3>{doctor.name}</h3>
-                      {doctor.englishName && <p>{doctor.englishName}</p>}
+
+                      {doctor.englishName && (
+                        <p>{doctor.englishName}</p>
+                      )}
+
                       <p>{doctor.degree}</p>
                       <p>{doctor.specialty}</p>
 
@@ -1118,7 +1480,10 @@ export default function App() {
           {bookingDoctor && (
             <div className="modal-overlay">
               <div className="booking-modal">
-                <button className="close-button" onClick={closeBooking}>
+                <button
+                  className="close-button"
+                  onClick={closeBooking}
+                >
                   ✕
                 </button>
 
@@ -1131,6 +1496,7 @@ export default function App() {
 
                 <form onSubmit={sendWhatsApp}>
                   <label>রোগীর নাম</label>
+
                   <input
                     required
                     value={patientName}
@@ -1139,6 +1505,7 @@ export default function App() {
                   />
 
                   <label>মোবাইল নম্বর</label>
+
                   <input
                     required
                     type="tel"
@@ -1148,6 +1515,7 @@ export default function App() {
                   />
 
                   <label>হাসপাতাল</label>
+
                   <select
                     value={selectedHospital}
                     onChange={(e) => {
@@ -1162,10 +1530,14 @@ export default function App() {
                     ))}
                   </select>
 
-                  <p>সিরিয়াল ফি: ৳{currentHospital?.fee || 0}</p>
+                  <p>
+                    সিরিয়াল ফি: ৳{currentHospital?.fee || 0}
+                  </p>
+
                   <p>দিন: {currentHospital?.days || ""}</p>
 
                   <label>তারিখ</label>
+
                   <input
                     required
                     type="date"
@@ -1175,12 +1547,14 @@ export default function App() {
                   />
 
                   <label>সময় নির্বাচন করুন</label>
+
                   <select
                     required
                     value={selectedTime}
                     onChange={(e) => setSelectedTime(e.target.value)}
                   >
                     <option value="">সময় নির্বাচন করুন</option>
+
                     {(currentHospital?.times || []).map((time) => (
                       <option key={time} value={time}>
                         {time}
@@ -1188,12 +1562,17 @@ export default function App() {
                     ))}
                   </select>
 
-                  <button type="submit" className="booking-button">
+                  <button
+                    type="submit"
+                    className="booking-button"
+                  >
                     WhatsApp-এ সিরিয়াল অনুরোধ পাঠান
                   </button>
                 </form>
 
-                {message && <p className="status-message">{message}</p>}
+                {message && (
+                  <p className="status-message">{message}</p>
+                )}
 
                 <p className="demo-note">
                   হাসপাতাল নিশ্চিত না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।
@@ -1211,11 +1590,15 @@ export default function App() {
         <div className="admin-app">
           {recoveryMode ? (
             <div className="admin-login-wrap">
-              <form className="admin-login" onSubmit={handlePasswordReset}>
+              <form
+                className="admin-login"
+                onSubmit={handlePasswordReset}
+              >
                 <div className="admin-logo">🩺 ডাক্তারসেবা</div>
                 <h2>নতুন পাসওয়ার্ড সেট করুন</h2>
 
                 <label>নতুন পাসওয়ার্ড</label>
+
                 <input
                   type="password"
                   required
@@ -1228,6 +1611,7 @@ export default function App() {
                 />
 
                 <label>পাসওয়ার্ড আবার লিখুন</label>
+
                 <input
                   type="password"
                   required
@@ -1235,18 +1619,24 @@ export default function App() {
                   maxLength={128}
                   autoComplete="new-password"
                   value={confirmNewPassword}
-                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  onChange={(e) =>
+                    setConfirmNewPassword(e.target.value)
+                  }
                   placeholder="পাসওয়ার্ড নিশ্চিত করুন"
                 />
 
                 {recoveryError && (
                   <p className="admin-error">{recoveryError}</p>
                 )}
+
                 {recoverySuccess && (
                   <p className="admin-success">{recoverySuccess}</p>
                 )}
 
-                <button className="admin-primary-button" type="submit">
+                <button
+                  className="admin-primary-button"
+                  type="submit"
+                >
                   পাসওয়ার্ড পরিবর্তন করুন
                 </button>
               </form>
@@ -1254,11 +1644,15 @@ export default function App() {
           ) : !loggedIn ? (
             <div className="admin-login-wrap">
               {forgotPasswordMode ? (
-                <form className="admin-login" onSubmit={sendPasswordReset}>
+                <form
+                  className="admin-login"
+                  onSubmit={sendPasswordReset}
+                >
                   <div className="admin-logo">🩺 ডাক্তারসেবা</div>
                   <h2>পাসওয়ার্ড রিসেট</h2>
 
                   <label>ইমেইল</label>
+
                   <input
                     type="email"
                     required
@@ -1268,10 +1662,15 @@ export default function App() {
                   />
 
                   {resetRequestError && (
-                    <p className="admin-error">{resetRequestError}</p>
+                    <p className="admin-error">
+                      {resetRequestError}
+                    </p>
                   )}
+
                   {resetRequestSuccess && (
-                    <p className="admin-success">{resetRequestSuccess}</p>
+                    <p className="admin-success">
+                      {resetRequestSuccess}
+                    </p>
                   )}
 
                   <button
@@ -1279,7 +1678,9 @@ export default function App() {
                     type="submit"
                     disabled={resetRequestLoading}
                   >
-                    {resetRequestLoading ? "অপেক্ষা করুন..." : "Reset Link পাঠান"}
+                    {resetRequestLoading
+                      ? "অপেক্ষা করুন..."
+                      : "Reset Link পাঠান"}
                   </button>
 
                   <button
@@ -1295,11 +1696,15 @@ export default function App() {
                   </button>
                 </form>
               ) : (
-                <form className="admin-login" onSubmit={handleLogin}>
+                <form
+                  className="admin-login"
+                  onSubmit={handleLogin}
+                >
                   <div className="admin-logo">🩺 ডাক্তারসেবা</div>
                   <h2>Admin Login</h2>
 
                   <label>ইমেইল অথবা Username</label>
+
                   <input
                     type="text"
                     required
@@ -1310,17 +1715,24 @@ export default function App() {
                   />
 
                   <label>পাসওয়ার্ড</label>
+
                   <input
                     type="password"
                     required
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     placeholder="Password"
+                    autoComplete="current-password"
                   />
 
-                  {loginError && <p className="admin-error">{loginError}</p>}
+                  {loginError && (
+                    <p className="admin-error">{loginError}</p>
+                  )}
 
-                  <button className="admin-primary-button" type="submit">
+                  <button
+                    className="admin-primary-button"
+                    type="submit"
+                  >
                     Login
                   </button>
 
@@ -1351,43 +1763,76 @@ export default function App() {
             <div className="admin-layout">
               <aside className="admin-sidebar">
                 <h2>🩺 ডাক্তারসেবা</h2>
-                <p>Main Admin</p>
 
-                <button onClick={() => changeMenu("dashboard")}>
+                <p>
+                  {isHospitalAdmin ? "Hospital Admin" : "Main Admin"}
+                </p>
+
+                {isHospitalAdmin && adminHospital && (
+                  <p>{adminHospital.name}</p>
+                )}
+
+                <button
+                  onClick={() => changeMenu("dashboard")}
+                >
                   Dashboard
                 </button>
-                <button onClick={() => changeMenu("hospitalAdd")}>
-                  হাসপাতাল যোগ করুন
-                </button>
-                <button onClick={() => changeMenu("hospitalList")}>
-                  হাসপাতালের তালিকা
-                </button>
-                <button onClick={() => changeMenu("doctorAdd")}>
-                  ডাক্তার যোগ করুন
-                </button>
-                <button onClick={() => changeMenu("doctorList")}>
-                  ডাক্তারের তালিকা
-                </button>
-                <button className="admin-sidebar-logout" onClick={logout}>
+
+                {isHospitalAdmin ? (
+                  <>
+                    <button
+                      onClick={() => changeMenu("doctorAdd")}
+                    >
+                      ডাক্তার যোগ করুন
+                    </button>
+
+                    <button
+                      onClick={() => changeMenu("doctorList")}
+                    >
+                      ডাক্তারের তালিকা
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() => changeMenu("hospitalAdd")}
+                    >
+                      হাসপাতাল যোগ করুন
+                    </button>
+
+                    <button
+                      onClick={() => changeMenu("hospitalList")}
+                    >
+                      হাসপাতালের তালিকা
+                    </button>
+
+                    <button
+                      onClick={() => changeMenu("doctorAdd")}
+                    >
+                      ডাক্তার যোগ করুন
+                    </button>
+
+                    <button
+                      onClick={() => changeMenu("doctorList")}
+                    >
+                      ডাক্তারের তালিকা
+                    </button>
+                  </>
+                )}
+
+                <button
+                  className="admin-sidebar-logout"
+                  onClick={logout}
+                >
                   Logout
                 </button>
               </aside>
 
               <main className="admin-main">
                 <div className="admin-topbar">
-                  <h2>
-                    {activeMenu === "dashboard"
-                      ? "Dashboard"
-                      : activeMenu === "hospitalAdd"
-                      ? "হাসপাতাল যোগ / সম্পাদনা"
-                      : activeMenu === "hospitalList"
-                      ? "হাসপাতালের তালিকা"
-                      : activeMenu === "doctorAdd"
-                      ? "ডাক্তার যোগ / সম্পাদনা"
-                      : "ডাক্তারের তালিকা"}
-                  </h2>
+                  <h2>{pageTitle}</h2>
 
-                  <button onClick={() => setAdminPage(false)}>
+                  <button onClick={showPublicWebsite}>
                     ওয়েবসাইট দেখুন
                   </button>
                 </div>
@@ -1396,10 +1841,25 @@ export default function App() {
                   <p className="admin-success">{adminMessage}</p>
                 )}
 
+                {dataLoading && (
+                  <div className="admin-panel-card">
+                    <p>তথ্য লোড হচ্ছে...</p>
+                  </div>
+                )}
+
                 {dataError && (
                   <div className="admin-panel-card">
                     <p className="admin-error">{dataError}</p>
-                    <button onClick={loadData}>আবার লোড করুন</button>
+
+                    <button
+                      onClick={() =>
+                        isHospitalAdmin
+                          ? loadHospitalAdminData(adminHospitalId)
+                          : loadData()
+                      }
+                    >
+                      আবার লোড করুন
+                    </button>
                   </div>
                 )}
 
@@ -1410,173 +1870,216 @@ export default function App() {
                         <h3>মোট ডাক্তার</h3>
                         <h2>{doctors.length}</h2>
                       </div>
+
                       <div className="admin-stat-card">
-                        <h3>মোট হাসপাতাল</h3>
-                        <h2>{hospitals.length}</h2>
+                        <h3>
+                          {isHospitalAdmin
+                            ? "হাসপাতাল"
+                            : "মোট হাসপাতাল"}
+                        </h3>
+
+                        <h2>
+                          {isHospitalAdmin
+                            ? adminHospital?.name || "লোড হচ্ছে"
+                            : hospitals.length}
+                        </h2>
                       </div>
+
                       <div className="admin-stat-card">
                         <h3>মোট হাসপাতাল শিডিউল</h3>
                         <h2>{totalSchedules}</h2>
                       </div>
                     </div>
 
+                    {/* Dashboard JSX ঠিক করা হয়েছে */}
                     <div className="admin-panel-card">
-                      <h3>স্বাগতম, Main Admin</h3>
-                      <p>
-                        ডাক্তার, হাসপাতাল, ছবি ও শিডিউলের তথ্য Supabase থেকে
-                        লোড হচ্ছে।
-                      </p>
-                      <p>
-                        পুরোনো Local Storage-এর তথ্য এখনো মুছে ফেলা হয়নি।
-                        সেগুলো পরে যাচাই করে আমদানি করতে হবে।
-                      </p>
+                      <h3>
+                        স্বাগতম,{" "}
+                        {isHospitalAdmin
+                          ? "Hospital Admin"
+                          : "Main Admin"}
+                      </h3>
+
+                      {!isHospitalAdmin && (
+                        <>
+                          <p>
+                            ডাক্তার, হাসপাতাল, ছবি ও শিডিউলের তথ্য
+                            Supabase থেকে লোড হচ্ছে।
+                          </p>
+
+                          <p>
+                            পুরোনো Local Storage-এর তথ্য এখনো
+                            মুছে ফেলা হয়নি। সেগুলো পরে যাচাই করে
+                            আমদানি করতে হবে।
+                          </p>
+                        </>
+                      )}
                     </div>
                   </>
                 )}
 
-                {activeMenu === "hospitalAdd" && (
-                  <div className="admin-panel-card">
-                    <form onSubmit={saveHospital}>
-                      <div className="admin-form-grid">
-                        <label>
-                          হাসপাতালের বাংলা নাম
-                          <input
-                            required
-                            name="name"
-                            value={hospitalForm.name}
-                            onChange={handleHospitalChange}
-                            placeholder="হাসপাতালের নাম"
-                          />
-                        </label>
+                {!isHospitalAdmin &&
+                  activeMenu === "hospitalAdd" && (
+                    <div className="admin-panel-card">
+                      <form onSubmit={saveHospital}>
+                        <div className="admin-form-grid">
+                          <label>
+                            হাসপাতালের বাংলা নাম
 
-                        <label>
-                          হাসপাতালের ইংরেজি নাম
-                          <input
-                            name="englishName"
-                            value={hospitalForm.englishName}
-                            onChange={handleHospitalChange}
-                            placeholder="Hospital Name"
-                          />
-                        </label>
+                            <input
+                              required
+                              name="name"
+                              value={hospitalForm.name}
+                              onChange={handleHospitalChange}
+                              placeholder="হাসপাতালের নাম"
+                            />
+                          </label>
 
-                        <label>
-                          WhatsApp নম্বর
-                          <input
-                            name="whatsapp"
-                            value={hospitalForm.whatsapp}
-                            onChange={handleHospitalChange}
-                            placeholder="8801XXXXXXXXX"
-                          />
-                        </label>
+                          <label>
+                            হাসপাতালের ইংরেজি নাম
 
-                        <label>
-                          Hospital Admin Username
-                          <input
-                            required={editingHospitalId === null}
-                            value={hospitalUsername}
-                            onChange={(e) => setHospitalUsername(e.target.value)}
-                            placeholder={
-                              editingHospitalId === null
-                                ? "hospital_admin"
-                                : "নতুন Username (পরিবর্তন করতে চাইলে)"
-                            }
-                            autoComplete="username"
-                          />
-                        </label>
+                            <input
+                              name="englishName"
+                              value={hospitalForm.englishName}
+                              onChange={handleHospitalChange}
+                              placeholder="Hospital Name"
+                            />
+                          </label>
 
-                        <label>
-                          Hospital Admin Password
-                          <input
-                            required={editingHospitalId === null}
-                            type="password"
-                            minLength={8}
-                            maxLength={128}
-                            value={hospitalPassword}
-                            onChange={(e) => setHospitalPassword(e.target.value)}
-                            placeholder={
-                              editingHospitalId === null
-                                ? "নতুন Password"
-                                : "নতুন Password (পরিবর্তন করতে চাইলে)"
-                            }
-                            autoComplete="new-password"
-                          />
-                        </label>
-                      </div>
+                          <label>
+                            WhatsApp নম্বর
 
-                      <div className="admin-form-actions">
-                        <button
-                          className="admin-primary-button"
-                          type="submit"
-                          disabled={hospitalSaving}
-                        >
-                          {hospitalSaving
-                            ? "অপেক্ষা করুন..."
-                            : editingHospitalId !== null
-                            ? "আপডেট করুন"
-                            : "হাসপাতাল ও Admin তৈরি করুন"}
-                        </button>
+                            <input
+                              name="whatsapp"
+                              value={hospitalForm.whatsapp}
+                              onChange={handleHospitalChange}
+                              placeholder="8801XXXXXXXXX"
+                            />
+                          </label>
 
-                        <button
-                          type="button"
-                          className="admin-cancel-button"
-                          disabled={hospitalSaving}
-                          onClick={() => {
-                            setHospitalForm(emptyHospital);
-                            setHospitalUsername("");
-                            setHospitalPassword("");
-                            setEditingHospitalId(null);
-                          }}
-                        >
-                          বাতিল
-                        </button>
-                      </div>
+                          <label>
+                            Hospital Admin Username
 
-                    </form>
-                  </div>
-                )}
+                            <input
+                              required={editingHospitalId === null}
+                              value={hospitalUsername}
+                              onChange={(e) =>
+                                setHospitalUsername(e.target.value)
+                              }
+                              placeholder={
+                                editingHospitalId === null
+                                  ? "hospital_admin"
+                                  : "নতুন Username (পরিবর্তন করতে চাইলে)"
+                              }
+                              autoComplete="username"
+                            />
+                          </label>
 
-                {activeMenu === "hospitalList" && (
-                  <div className="admin-panel-card">
-                    <div className="admin-table-wrap">
-                      <table className="admin-table">
-                        <thead>
-                          <tr>
-                            <th>হাসপাতালের নাম</th>
-                            <th>ইংরেজি নাম</th>
-                            <th>WhatsApp</th>
-                            <th>কাজ</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {hospitals.map((hospital) => (
-                            <tr key={hospital.id}>
-                              <td>{hospital.name}</td>
-                              <td>{hospital.englishName}</td>
-                              <td>{hospital.whatsapp}</td>
-                              <td>
-                                <div className="admin-row-actions">
-                                  <button onClick={() => editHospital(hospital)}>
-                                    Edit
-                                  </button>
-                                  <button
-                                    className="admin-delete-button"
-                                    onClick={deleteHospital}
-                                  >
-                                    Delete
-                                  </button>
-                                </div>
-                              </td>
-                            </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          <label>
+                            Hospital Admin Password
 
-                      {hospitals.length === 0 && (
-                        <p>এখনো কোনো হাসপাতাল যোগ করা হয়নি।</p>
-                      )}
+                            <input
+                              required={editingHospitalId === null}
+                              type="password"
+                              minLength={8}
+                              maxLength={128}
+                              value={hospitalPassword}
+                              onChange={(e) =>
+                                setHospitalPassword(e.target.value)
+                              }
+                              placeholder={
+                                editingHospitalId === null
+                                  ? "নতুন Password"
+                                  : "নতুন Password (পরিবর্তন করতে চাইলে)"
+                              }
+                              autoComplete="new-password"
+                            />
+                          </label>
+                        </div>
+
+                        <div className="admin-form-actions">
+                          <button
+                            className="admin-primary-button"
+                            type="submit"
+                            disabled={hospitalSaving}
+                          >
+                            {hospitalSaving
+                              ? "অপেক্ষা করুন..."
+                              : editingHospitalId !== null
+                              ? "আপডেট করুন"
+                              : "হাসপাতাল ও Admin তৈরি করুন"}
+                          </button>
+
+                          <button
+                            type="button"
+                            className="admin-cancel-button"
+                            disabled={hospitalSaving}
+                            onClick={() => {
+                              setHospitalForm(emptyHospital);
+                              setHospitalUsername("");
+                              setHospitalPassword("");
+                              setEditingHospitalId(null);
+                            }}
+                          >
+                            বাতিল
+                          </button>
+                        </div>
+                      </form>
                     </div>
-                  </div>
-                )}
+                  )}
+
+                {!isHospitalAdmin &&
+                  activeMenu === "hospitalList" && (
+                    <div className="admin-panel-card">
+                      <div className="admin-table-wrap">
+                        <table className="admin-table">
+                          <thead>
+                            <tr>
+                              <th>হাসপাতালের নাম</th>
+                              <th>ইংরেজি নাম</th>
+                              <th>WhatsApp</th>
+                              <th>কাজ</th>
+                            </tr>
+                          </thead>
+
+                          <tbody>
+                            {hospitals.map((hospital) => (
+                              <tr key={hospital.id}>
+                                <td>{hospital.name}</td>
+                                <td>{hospital.englishName}</td>
+                                <td>{hospital.whatsapp}</td>
+
+                                <td>
+                                  <div className="admin-row-actions">
+                                    <button
+                                      onClick={() =>
+                                        editHospital(hospital)
+                                      }
+                                    >
+                                      Edit
+                                    </button>
+
+                                    <button
+                                      className="admin-delete-button"
+                                      onClick={deleteHospital}
+                                    >
+                                      Delete
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+
+                        {hospitals.length === 0 && (
+                          <p>
+                            এখনো কোনো হাসপাতাল যোগ করা হয়নি।
+                          </p>
+                        )}
+                      </div>
+                    </div>
+                  )}
 
                 {activeMenu === "doctorAdd" && (
                   <div className="admin-panel-card">
@@ -1584,6 +2087,7 @@ export default function App() {
                       <div className="admin-form-grid">
                         <label>
                           ডাক্তারের বাংলা নাম
+
                           <input
                             required
                             name="name"
@@ -1595,6 +2099,7 @@ export default function App() {
 
                         <label>
                           ডাক্তারের ইংরেজি নাম
+
                           <input
                             name="englishName"
                             value={doctorForm.englishName}
@@ -1605,6 +2110,7 @@ export default function App() {
 
                         <label>
                           ডিগ্রি
+
                           <input
                             name="degree"
                             value={doctorForm.degree}
@@ -1615,6 +2121,7 @@ export default function App() {
 
                         <label>
                           বিশেষজ্ঞতা
+
                           <input
                             required
                             name="specialty"
@@ -1624,14 +2131,17 @@ export default function App() {
                           />
                         </label>
 
-                        <label>
-                          ডাক্তারের ছবি
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={handleDoctorPhoto}
-                          />
-                        </label>
+                        {!isHospitalAdmin && (
+                          <label>
+                            ডাক্তারের ছবি
+
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp"
+                              onChange={handleDoctorPhoto}
+                            />
+                          </label>
+                        )}
                       </div>
 
                       {doctorPhoto && (
@@ -1646,49 +2156,91 @@ export default function App() {
                       )}
 
                       <hr />
+
                       <h3>হাসপাতাল ও চেম্বারের সময়</h3>
 
+                      {isHospitalAdmin && (
+                        <p>
+                          হাসপাতা‌ল:{" "}
+                          <strong>
+                            {adminHospital?.name || "লোড হচ্ছে..."}
+                          </strong>
+                        </p>
+                      )}
+
                       <div className="admin-form-grid">
-                        <label>
-                          হাসপাতাল নির্বাচন
-                          <select
-                            value={scheduleHospitalName}
-                            onChange={(e) => setScheduleHospitalName(e.target.value)}
-                          >
-                            <option value="">হাসপাতাল নির্বাচন করুন</option>
-                            {hospitals.map((hospital) => (
-                              <option key={hospital.id} value={hospital.id}>
-                                {hospital.name}
+                        {!isHospitalAdmin && (
+                          <label>
+                            হাসপাতাল নির্বাচন
+
+                            <select
+                              value={scheduleHospitalName}
+                              onChange={(e) =>
+                                setScheduleHospitalName(e.target.value)
+                              }
+                            >
+                              <option value="">
+                                হাসপাতাল নির্বাচন করুন
                               </option>
-                            ))}
-                          </select>
+
+                              {hospitals.map((hospital) => (
+                                <option
+                                  key={hospital.id}
+                                  value={hospital.id}
+                                >
+                                  {hospital.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
+
+                        <label>
+                          চেম্বার
+
+                          <input
+                            value={scheduleChamber}
+                            onChange={(e) =>
+                              setScheduleChamber(e.target.value)
+                            }
+                            placeholder="চেম্বারের নাম/ঠিকানা"
+                          />
                         </label>
 
                         <label>
                           সিরিয়াল ফি
+
                           <input
                             type="number"
                             min="0"
                             value={scheduleFee}
-                            onChange={(e) => setScheduleFee(e.target.value)}
+                            onChange={(e) =>
+                              setScheduleFee(e.target.value)
+                            }
                             placeholder="800"
                           />
                         </label>
 
                         <label>
                           চেম্বারের দিন
+
                           <input
                             value={scheduleDays}
-                            onChange={(e) => setScheduleDays(e.target.value)}
+                            onChange={(e) =>
+                              setScheduleDays(e.target.value)
+                            }
                             placeholder="রবি, মঙ্গল, বৃহস্পতি"
                           />
                         </label>
 
                         <label>
                           সময়
+
                           <input
                             value={scheduleTimes}
-                            onChange={(e) => setScheduleTimes(e.target.value)}
+                            onChange={(e) =>
+                              setScheduleTimes(e.target.value)
+                            }
                             placeholder="সকাল ১০টা, দুপুর ১২টা"
                           />
                         </label>
@@ -1698,37 +2250,57 @@ export default function App() {
                         type="button"
                         className="admin-primary-button"
                         onClick={addSchedule}
+                        disabled={
+                          isHospitalAdmin && !adminHospitalId
+                        }
                       >
-                        হাসপাতাল যুক্ত করুন
+                        {isHospitalAdmin
+                          ? "শিডিউল যোগ / আপডেট করুন"
+                          : "হাসপাতাল যুক্ত করুন"}
                       </button>
 
                       <div>
                         {doctorSchedules.map((schedule) => (
                           <div key={schedule.id}>
                             <p>
-                              {schedule.name} — ৳{schedule.fee} — {schedule.days} —{" "}
+                              {schedule.name} — ৳{schedule.fee} —{" "}
+                              {schedule.days} —{" "}
                               {schedule.times.join(", ")}
                             </p>
-                            <button
-                              type="button"
-                              className="admin-delete-button"
-                              onClick={() =>
-                                setDoctorSchedules((prev) =>
-                                  prev.filter((item) => item.id !== schedule.id)
-                                )
-                              }
-                            >
-                              বাদ দিন
-                            </button>
+
+                            {!isHospitalAdmin && (
+                              <button
+                                type="button"
+                                className="admin-delete-button"
+                                onClick={() =>
+                                  setDoctorSchedules((prev) =>
+                                    prev.filter(
+                                      (item) =>
+                                        item.id !== schedule.id
+                                    )
+                                  )
+                                }
+                              >
+                                বাদ দিন
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
+
+                      {isHospitalAdmin && (
+                        <p className="demo-note">
+                          Hospital Admin-এর জন্য ছবি আপলোড বন্ধ রাখা
+                          হয়েছে; বিদ্যমান ছবি থাকলে সেটি অপরিবর্তিত
+                          থাকবে।
+                        </p>
+                      )}
 
                       <div className="admin-form-actions">
                         <button
                           className="admin-primary-button"
                           type="submit"
-                          disabled={doctorSaving}
+                          disabled={doctorSaving || dataLoading}
                         >
                           {doctorSaving
                             ? "সংরক্ষণ হচ্ছে..."
@@ -1761,22 +2333,34 @@ export default function App() {
                             <th>কাজ</th>
                           </tr>
                         </thead>
+
                         <tbody>
                           {doctors.map((doctor) => (
                             <tr key={doctor.id}>
                               <td>{doctor.name}</td>
                               <td>{doctor.specialty}</td>
+
                               <td>
-                                {doctor.hospitals.map((item) => item.name).join(", ")}
+                                {doctor.hospitals
+                                  .map((item) => item.name)
+                                  .join(", ")}
                               </td>
+
                               <td>
                                 <div className="admin-row-actions">
-                                  <button onClick={() => editDoctor(doctor)}>
+                                  <button
+                                    onClick={() =>
+                                      editDoctor(doctor)
+                                    }
+                                  >
                                     Edit
                                   </button>
+
                                   <button
                                     className="admin-delete-button"
-                                    onClick={() => deleteDoctor(doctor.id)}
+                                    onClick={() =>
+                                      deleteDoctor(doctor.id)
+                                    }
                                   >
                                     Delete
                                   </button>
@@ -1788,7 +2372,9 @@ export default function App() {
                       </table>
 
                       {doctors.length === 0 && (
-                        <p>এখনো কোনো ডাক্তার যোগ করা হয়নি।</p>
+                        <p>
+                          এখনো কোনো ডাক্তার যোগ করা হয়নি।
+                        </p>
                       )}
                     </div>
                   </div>
