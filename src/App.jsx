@@ -1,3 +1,4 @@
+
 import { useEffect, useState } from "react";
 import "./App.css";
 import { supabase } from "./supabase";
@@ -388,7 +389,11 @@ export default function App() {
       setLoggedIn(true);
       setLoginError("");
 
-      await loadData();
+      if (profile.role === "hospital_admin") {
+        await loadHospitalAdminData(profile.hospital_id);
+      } else {
+        await loadData();
+      }
     }
 
     supabase.auth.getSession().then(({ data, error }) => {
@@ -976,13 +981,34 @@ export default function App() {
       return;
     }
 
+    const allowedTypes = [
+      "image/jpeg",
+      "image/png",
+      "image/webp",
+    ];
+
+    if (!allowedTypes.includes(file.type)) {
+      alert("শুধু JPG, PNG অথবা WebP ছবি নির্বাচন করুন।");
+      event.target.value = "";
+      return;
+    }
+
     try {
       const blob = await compressImage(file);
+
+      if (blob.size > 2 * 1024 * 1024) {
+        alert(
+          "কমপ্রেস করার পরও ছবিটি ২ MB-এর বেশি। অন্য ছবি দিন।"
+        );
+        event.target.value = "";
+        return;
+      }
 
       setDoctorPhotoBlob(blob);
       setDoctorPhoto(URL.createObjectURL(blob));
     } catch (error) {
       alert(error.message);
+      event.target.value = "";
     }
   }
 
@@ -1041,24 +1067,21 @@ export default function App() {
       return;
     }
 
-    if (adminRole === "hospital_admin" && doctorPhotoBlob) {
-      alert(
-        "Hospital Admin-এর জন্য ছবি আপলোড এখনো চালু করা হয়নি।"
-      );
-      return;
-    }
-
     setDoctorSaving(true);
     setAdminMessage("");
 
+    // আগে থেকে থাকা ডাক্তারের সংরক্ষিত ছবির URL ধরে রাখি।
+    const existingDoctor = editingId
+      ? doctors.find((doctor) => doctor.id === editingId)
+      : null;
+
+    const existingPhotoUrl = existingDoctor?.photo || (
+      doctorPhotoBlob ? null : doctorPhoto || null
+    );
+
+    const doctorId = editingId || crypto.randomUUID();
+
     try {
-      const doctorId = editingId || crypto.randomUUID();
-
-      const uploadedPhotoUrl =
-        adminRole === "main_admin"
-          ? await uploadDoctorPhoto(doctorId)
-          : doctorPhoto || null;
-
       const doctorPayload = {
         name: doctorForm.name.trim(),
         english_name: doctorForm.englishName.trim() || null,
@@ -1066,7 +1089,7 @@ export default function App() {
         specialty: doctorForm.specialty.trim(),
         chamber: null,
         schedule: null,
-        photo_url: uploadedPhotoUrl || null,
+        photo_url: existingPhotoUrl,
       };
 
       if (adminRole === "hospital_admin") {
@@ -1075,6 +1098,7 @@ export default function App() {
         doctorPayload.hospital_id = null;
       }
 
+      // ধাপ ১: আগে ডাক্তারের রেকর্ড তৈরি অথবা আপডেট।
       let doctorResult;
 
       if (editingId) {
@@ -1104,6 +1128,33 @@ export default function App() {
 
       if (doctorResult.error) throw doctorResult.error;
 
+      // নতুন রেকর্ড তৈরি হয়ে গেলে পরবর্তী ব্যর্থতায় একই রেকর্ডে
+      // আবার চেষ্টা করা যাবে, নতুন ডাক্তার তৈরি হবে না।
+      setEditingId(doctorId);
+
+      // ধাপ ২: ডাক্তারের রেকর্ড তৈরি হওয়ার পর ছবি আপলোড।
+      if (doctorPhotoBlob) {
+        const uploadedPhotoUrl = await uploadDoctorPhoto(doctorId);
+
+        let photoUpdateQuery = supabase
+          .from("doctors")
+          .update({ photo_url: uploadedPhotoUrl })
+          .eq("id", doctorId);
+
+        if (adminRole === "hospital_admin") {
+          photoUpdateQuery = photoUpdateQuery.eq(
+            "hospital_id",
+            adminHospitalId
+          );
+        }
+
+        const { error: photoUpdateError } =
+          await photoUpdateQuery.select("id").single();
+
+        if (photoUpdateError) throw photoUpdateError;
+      }
+
+      // ধাপ ৩: শিডিউল সংরক্ষণ।
       if (adminRole === "hospital_admin") {
         const schedule = doctorSchedules[0];
 
@@ -1196,8 +1247,19 @@ export default function App() {
     } catch (error) {
       console.error("Doctor save error:", error);
       setAdminMessage(
-        error.message || "ডাক্তারের তথ্য সংরক্ষণ করা যায়নি।"
+        error.message ||
+          "ডাক্তারের তথ্য সংরক্ষণ করা যায়নি। আবার চেষ্টা করুন।"
       );
+
+      // ব্যর্থ হলে ফর্ম ও নির্বাচিত ছবি মুছব না।
+      // doctorId ইতিমধ্যে তৈরি হয়ে থাকলে editingId সেট করা আছে।
+      if (doctorPhotoBlob) {
+        setAdminMessage(
+          "ডাক্তারের রেকর্ড তৈরি/আপডেট হয়েছে, কিন্তু ছবি বা পরবর্তী তথ্য সংরক্ষণে সমস্যা হয়েছে: " +
+            (error.message || "অজানা সমস্যা") +
+            "। ফর্ম ঠিক করে আবার চেষ্টা করুন।"
+        );
+      }
     } finally {
       setDoctorSaving(false);
     }
@@ -1891,7 +1953,6 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Dashboard JSX ঠিক করা হয়েছে */}
                     <div className="admin-panel-card">
                       <h3>
                         স্বাগতম,{" "}
@@ -2131,17 +2192,15 @@ export default function App() {
                           />
                         </label>
 
-                        {!isHospitalAdmin && (
-                          <label>
-                            ডাক্তারের ছবি
+                        <label>
+                          ডাক্তারের ছবি
 
-                            <input
-                              type="file"
-                              accept="image/jpeg,image/png,image/webp"
-                              onChange={handleDoctorPhoto}
-                            />
-                          </label>
-                        )}
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={handleDoctorPhoto}
+                          />
+                        </label>
                       </div>
 
                       {doctorPhoto && (
@@ -2161,7 +2220,7 @@ export default function App() {
 
                       {isHospitalAdmin && (
                         <p>
-                          হাসপাতা‌ল:{" "}
+                          হাসপাতাল:{" "}
                           <strong>
                             {adminHospital?.name || "লোড হচ্ছে..."}
                           </strong>
@@ -2287,14 +2346,6 @@ export default function App() {
                           </div>
                         ))}
                       </div>
-
-                      {isHospitalAdmin && (
-                        <p className="demo-note">
-                          Hospital Admin-এর জন্য ছবি আপলোড বন্ধ রাখা
-                          হয়েছে; বিদ্যমান ছবি থাকলে সেটি অপরিবর্তিত
-                          থাকবে।
-                        </p>
-                      )}
 
                       <div className="admin-form-actions">
                         <button
