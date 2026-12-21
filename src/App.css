@@ -822,3 +822,62 @@ footer {
     padding: 23px;
   }
 }
+/* WhatsApp serial confirmation / rejection */
+.booking-reply-note,
+.booking-reply-footnote {
+  color: #647789;
+  font-size: 13px;
+  line-height: 1.8;
+  margin: 10px 0 18px;
+}
+.booking-reply-form {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+}
+.booking-reply-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  color: #20334a;
+  font-size: 14px;
+  font-weight: bold;
+}
+.booking-reply-form input {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #b9d0df;
+  border-radius: 9px;
+  font-size: 14px;
+  background: #fff;
+  color: #20334a;
+}
+.booking-reply-form input:focus {
+  outline: none;
+  border-color: #087f8c;
+  box-shadow: 0 0 0 3px rgba(8,127,140,.12);
+}
+.booking-reply-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 18px;
+}
+.booking-reply-actions button {
+  min-width: 190px;
+}
+.booking-reply-actions .admin-delete-button {
+  background: #c94b4b;
+  color: #fff;
+  padding: 13px;
+  border-radius: 9px;
+  font-weight: bold;
+}
+.booking-reply-actions .admin-delete-button:hover {
+  background: #a93434;
+}
+@media (max-width: 640px) {
+  .booking-reply-form { grid-template-columns: 1fr; }
+  .booking-reply-actions { flex-direction: column; }
+  .booking-reply-actions button { width: 100%; }
+}

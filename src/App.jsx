@@ -103,6 +103,10 @@ export default function App() {
   const [phone, setPhone] = useState("");
   const [date, setDate] = useState("");
   const [message, setMessage] = useState("");
+  const [bookingSending, setBookingSending] = useState(false);
+  const [bookingStats, setBookingStats] = useState({ total: 0, hospitals: [], doctors: [] });
+  const [bookingStatsLoading, setBookingStatsLoading] = useState(false);
+  const [bookingStatsError, setBookingStatsError] = useState("");
 
   const [adminPage, setAdminPage] = useState(false);
   const [loggedIn, setLoggedIn] = useState(false);
@@ -235,6 +239,36 @@ export default function App() {
       setDataError(error.message || "Supabase থেকে তথ্য লোড করা যায়নি।");
     } finally {
       setDataLoading(false);
+    }
+  }
+
+  // Main Admin-এর জন্য শুধু মোট অনুরোধ এবং হাসপাতাল/ডাক্তারভিত্তিক সংখ্যা লোড করে।
+  async function loadBookingStats() {
+    setBookingStatsLoading(true);
+    setBookingStatsError("");
+    try {
+      const { data, error } = await supabase
+        .from("booking_requests")
+        .select("id,hospital_name,doctor_name,created_at")
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      const rows = data || [];
+      const hospitalCounts = new Map();
+      const doctorCounts = new Map();
+      rows.forEach((row) => {
+        const hospitalName = row.hospital_name || "নাম নেই";
+        const doctorName = `${row.doctor_name || "নাম নেই"} — ${hospitalName}`;
+        hospitalCounts.set(hospitalName, (hospitalCounts.get(hospitalName) || 0) + 1);
+        doctorCounts.set(doctorName, (doctorCounts.get(doctorName) || 0) + 1);
+      });
+      const sortCounts = (counts) =>
+        Array.from(counts, ([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
+      setBookingStats({ total: rows.length, hospitals: sortCounts(hospitalCounts), doctors: sortCounts(doctorCounts) });
+    } catch (error) {
+      console.error("Booking stats loading error:", error);
+      setBookingStatsError(error.message || "সিরিয়ালের হিসাব লোড করা যায়নি।");
+    } finally {
+      setBookingStatsLoading(false);
     }
   }
 
@@ -393,6 +427,7 @@ export default function App() {
         await loadHospitalAdminData(profile.hospital_id);
       } else {
         await loadData();
+        await loadBookingStats();
       }
     }
 
@@ -479,8 +514,10 @@ export default function App() {
     setMessage("");
   }
 
-  function sendWhatsApp(event) {
+  async function sendWhatsApp(event) {
     event.preventDefault();
+
+    if (bookingSending) return;
 
     if (!patientName.trim() || !phone.trim() || !date) {
       alert("রোগীর নাম, মোবাইল ও তারিখ পূরণ করুন।");
@@ -499,27 +536,73 @@ export default function App() {
       return;
     }
 
-    const bookingMessage = `নতুন সিরিয়াল অনুরোধ - DoctorSheba
+    // await-এর আগে নতুন tab খুলি, যাতে browser popup block না করে।
+    const whatsappWindow = window.open("about:blank", "_blank");
 
-রোগীর নাম: ${patientName}
-রোগীর মোবাইল: ${phone}
+    if (!whatsappWindow) {
+      alert("WhatsApp খোলার জন্য Browser-এর popup permission দিন, তারপর আবার চেষ্টা করুন।");
+      return;
+    }
+
+    try {
+      setBookingSending(true);
+
+      // Supabase থেকে আলাদা সিরিয়াল তৈরি এবং অনুরোধ সংরক্ষণ।
+      const { data: serialNumber, error } = await supabase.rpc(
+        "create_booking_request",
+        {
+          p_doctor_id: bookingDoctor.id,
+          p_hospital_id: currentHospital.id,
+          p_doctor_name: bookingDoctor.name,
+          p_hospital_name: currentHospital.name,
+          p_appointment_date: date,
+          p_appointment_time: selectedTime,
+        }
+      );
+
+      if (error) throw error;
+
+      if (!Number.isInteger(serialNumber) || serialNumber < 1) {
+        throw new Error("সিরিয়াল নম্বর পাওয়া যায়নি।");
+      }
+
+      const formattedSerial = String(serialNumber)
+        .padStart(2, "0")
+        .replace(/\d/g, (digit) => "০১২৩৪৫৬৭৮৯"[Number(digit)]);
+
+      const bookingMessage = `নতুন সিরিয়াল অনুরোধ - DoctorSheba
+
+আপনার সিরিয়াল নম্বর: ${formattedSerial}
+
+রোগীর নাম: ${patientName.trim()}
+রোগীর মোবাইল: ${phone.trim()}
 ডাক্তার: ${bookingDoctor.name}
 হাসপাতাল: ${currentHospital.name}
 তারিখ: ${date}
 সময়: ${selectedTime}
 সিরিয়াল ফি: ৳${currentHospital.fee}
 
-এটি একটি সিরিয়াল অনুরোধ, এখনো নিশ্চিত নয়।`;
+এটি একটি সিরিয়াল অনুরোধ, এখনো নিশ্চিত নয়।
+হাসপাতাল WhatsApp-এ নিশ্চিত বা বাতিলের উত্তর জানাবে।`;
 
-    window.open(
-      `https://wa.me/${number}?text=${encodeURIComponent(bookingMessage)}`,
-      "_blank",
-      "noopener,noreferrer"
-    );
+      const whatsappUrl =
+        `https://wa.me/${number}?text=${encodeURIComponent(bookingMessage)}`;
 
-    setMessage(
-      "WhatsApp খুলেছে। মেসেজটি দেখে Send চাপুন। হাসপাতাল গ্রহণ না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।"
-    );
+      whatsappWindow.location.href = whatsappUrl;
+
+      setMessage(
+        `আপনার সিরিয়াল নম্বর ${formattedSerial} সংরক্ষিত হয়েছে। WhatsApp খুলেছে—মেসেজটি দেখে Send চাপুন। হাসপাতাল নিশ্চিত না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।`
+      );
+    } catch (error) {
+      console.error("Booking request save error:", error);
+      whatsappWindow.close();
+
+      setMessage("সিরিয়াল তৈরি করা যায়নি, তাই WhatsApp খোলা হয়নি। আবার চেষ্টা করুন।");
+
+      alert("সিরিয়াল তৈরি করা যায়নি: " + (error.message || "অজানা সমস্যা"));
+    } finally {
+      setBookingSending(false);
+    }
   }
 
   async function sendPasswordReset(event) {
@@ -611,6 +694,7 @@ export default function App() {
 
       if (profile.role === "main_admin") {
         await loadData();
+        await loadBookingStats();
       } else {
         await loadHospitalAdminData(profile.hospital_id);
       }
@@ -675,6 +759,7 @@ export default function App() {
 
       if (profile.role === "main_admin") {
         await loadData();
+        await loadBookingStats();
       } else {
         await loadHospitalAdminData(profile.hospital_id);
       }
@@ -1380,6 +1465,7 @@ export default function App() {
   function changeMenu(menu) {
     setActiveMenu(menu);
     setAdminMessage("");
+    if (menu === "dashboard" && adminRole === "main_admin") loadBookingStats();
 
     if (menu === "doctorAdd") {
       resetDoctorForm();
@@ -1401,6 +1487,7 @@ export default function App() {
       await loadHospitalAdminData(adminHospitalId);
     } else if (loggedIn && adminRole === "main_admin") {
       await loadData();
+      await loadBookingStats();
     }
   }
 
@@ -1627,8 +1714,9 @@ export default function App() {
                   <button
                     type="submit"
                     className="booking-button"
+                    disabled={bookingSending}
                   >
-                    WhatsApp-এ সিরিয়াল অনুরোধ পাঠান
+                    {bookingSending ? "অনুরোধ সংরক্ষণ হচ্ছে..." : "WhatsApp-এ সিরিয়াল অনুরোধ পাঠান"}
                   </button>
                 </form>
 
@@ -1637,7 +1725,7 @@ export default function App() {
                 )}
 
                 <p className="demo-note">
-                  হাসপাতাল নিশ্চিত না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়।
+                  হাসপাতাল নিশ্চিত না করা পর্যন্ত সিরিয়াল নিশ্চিত নয়। হিসাবের জন্য হাসপাতাল, ডাক্তার, তারিখ ও সময় সংরক্ষণ হবে; রোগীর নাম ও ফোন নম্বর সংরক্ষণ করা হবে না।
                 </p>
               </div>
             </div>
@@ -1952,6 +2040,41 @@ export default function App() {
                         <h2>{totalSchedules}</h2>
                       </div>
                     </div>
+
+                    {!isHospitalAdmin && (
+                      <>
+                        <div className="admin-stats">
+                          <div className="admin-stat-card">
+                            <h3>মোট সিরিয়াল অনুরোধ</h3>
+                            <h2>{bookingStatsLoading ? "..." : bookingStats.total}</h2>
+                          </div>
+                        </div>
+                        <div className="admin-panel-card">
+                          <div className="admin-form-actions">
+                            <h3>সিরিয়ালের হিসাব</h3>
+                            <button type="button" onClick={loadBookingStats} disabled={bookingStatsLoading}>
+                              {bookingStatsLoading ? "লোড হচ্ছে..." : "হিসাব রিফ্রেশ"}
+                            </button>
+                          </div>
+                          {bookingStatsError && <p className="admin-error">{bookingStatsError}</p>}
+                          <div className="admin-form-grid">
+                            <div>
+                              <h4>হাসপাতালভিত্তিক অনুরোধ</h4>
+                              {bookingStats.hospitals.length ? bookingStats.hospitals.map((item) => (
+                                <p key={item.name}>{item.name}: <strong>{item.count}</strong></p>
+                              )) : <p>এখনো কোনো অনুরোধ নেই।</p>}
+                            </div>
+                            <div>
+                              <h4>ডাক্তারভিত্তিক অনুরোধ</h4>
+                              {bookingStats.doctors.length ? bookingStats.doctors.map((item) => (
+                                <p key={item.name}>{item.name}: <strong>{item.count}</strong></p>
+                              )) : <p>এখনো কোনো অনুরোধ নেই।</p>}
+                            </div>
+                          </div>
+                          <p className="booking-reply-footnote">এখানে শুধু অনুরোধের সংখ্যা রাখা হয়। রোগীর নাম ও ফোন নম্বর সংরক্ষণ করা হয় না।</p>
+                        </div>
+                      </>
+                    )}
 
                     <div className="admin-panel-card">
                       <h3>
